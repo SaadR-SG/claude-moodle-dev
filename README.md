@@ -1,7 +1,7 @@
 # moodle-dev
 
 > The most complete Moodle development toolkit for AI coding assistants — skills, slash commands, and subagents that turn your assistant into a Moodle expert.
-> **Native plugin for [Claude Code](https://docs.anthropic.com/claude/docs/claude-code); ships with adapters for [Cursor](adapters/cursor/), [GitHub Copilot](adapters/copilot/), [Aider](adapters/aider/), [Continue](adapters/continue/), and a [paste-anywhere bundle](adapters/generic/PROMPTS.md).**
+> **Native plugin for [Claude Code](https://docs.anthropic.com/claude/docs/claude-code); ships with adapters for [Cursor](adapters/cursor/), [GitHub Copilot](adapters/copilot/), [Aider](adapters/aider/), [Continue](adapters/continue/), [`AGENTS.md`](adapters/agents/) (Codex, Gemini CLI, Windsurf, Cline, Zed, …), and a [paste-anywhere bundle](adapters/generic/PROMPTS.md).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.6.0-blue.svg)](CHANGELOG.md)
@@ -10,17 +10,24 @@
 [![Copilot](https://img.shields.io/badge/Copilot-Chatmodes-24292e.svg)](adapters/copilot/)
 [![Aider](https://img.shields.io/badge/Aider-Conventions-orange.svg)](adapters/aider/)
 [![Continue](https://img.shields.io/badge/Continue-Rules-blueviolet.svg)](adapters/continue/)
+[![AGENTS.md](https://img.shields.io/badge/AGENTS.md-Codex%20%7C%20Gemini%20%7C%20Windsurf-555.svg)](adapters/agents/)
 [![Moodle 4.5 LTS – 5.3 LTS](https://img.shields.io/badge/Moodle-4.5%20LTS%20%E2%80%93%205.3%20LTS-orange.svg)](https://moodledev.io)
 [![MCP companion](https://img.shields.io/badge/MCP-moodle--mcp-8A2BE2.svg)](https://github.com/SaadRahman01/moodle-mcp)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 Scaffolds plugins, writes XMLDB upgrades, audits privacy/security, generates PHPUnit + Behat tests, builds AMD modules, reviews PRs — all following official Moodle coding standards (PSR-4, frankenstyle, MOODLE_INTERNAL, GPL headers, `get_string`, `$DB`).
 
-> 🔌 **Companion MCP server:** [`moodle-mcp`](https://github.com/SaadRahman01/moodle-mcp) — live `moodledev.io` documentation search inside Claude Desktop / Code, Cursor, Continue, Cline. `pipx install moodle-mcp`.
+> 🔌 **Companion MCP server:** [`moodle-mcp`](https://github.com/SaadRahman01/moodle-mcp) — live `moodledev.io` documentation search inside Claude Desktop / Code, Cursor, Continue, Cline. `pipx install git+https://github.com/SaadRahman01/moodle-mcp`.
+
+<!-- Demo GIF: record with `vhs docs/demo/demo.tape`, then uncomment:
+![moodle-dev demo](docs/demo/demo.gif)
+-->
 
 ---
 
 ## Why this plugin
+
+**Measured, not claimed:** [`bench/`](bench/) runs the same prompts through Claude Code with and without moodle-dev and scores the output with `phpcs --standard=moodle` plus 9 Moodle-specific checks. See [Benchmark](#benchmark).
 
 Claude already knows PHP. It does **not** know:
 - Moodle's frankenstyle conventions (`local_<name>`, `mod_<name>`, `block_<name>`, ...)
@@ -54,7 +61,7 @@ Verify: `/plugin list`.
 ### One-liner installer (any non-Claude assistant)
 
 ```
-./install.sh <cursor|copilot|aider|continue|generic> [--dest <path>]
+./install.sh <cursor|copilot|aider|continue|agents|generic> [--dest <path>]
 ```
 
 Defaults to current directory. Or copy manually as below.
@@ -81,6 +88,14 @@ Load individual skills on demand with `/read-only adapters/aider/skills/<name>.m
 ### Continue.dev
 
 Copy `adapters/continue/` into `~/.continue/` (merge with existing `config.yaml`). Skills load as rules; commands appear as slash prompts.
+
+### Codex, Gemini CLI, Windsurf, Cline, Zed, Kiro (AGENTS.md)
+
+```
+./install.sh agents --dest /path/to/your/moodle
+```
+
+Writes `AGENTS.md` (an index + hard rules) and `.moodle-dev/` (full skills, read on demand). An existing `AGENTS.md` is kept — moodle-dev merges its block between markers and re-running updates it in place.
 
 ### Any other assistant
 
@@ -122,9 +137,11 @@ The plugin's `mcpServers` entry runs `uvx --from git+https://github.com/SaadRahm
 Manual install (any client):
 
 ```
-pipx install moodle-mcp
+pipx install git+https://github.com/SaadRahman01/moodle-mcp
 claude mcp add moodle moodle-mcp
 ```
+
+> The PyPI name `moodle-mcp` belongs to an unrelated project — don't `pip install moodle-mcp`.
 
 Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-mcp#wire-it-up-to-your-assistant).
 
@@ -149,6 +166,13 @@ Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-
 | `moodle-upgrade-migration` | Cross-version upgrades, deprecations |
 | `moodle-mobile-app` | Mobile app remote templates, addons |
 | `moodle-hooks-api` | 4.4+ Hooks API: authoring, listening, migrating magic callbacks |
+| `moodle-ai-subsystem` | `core_ai` providers, placements, actions, policy, rate limits (5.3 adds Claude provider) |
+| `moodle-backup-restore` | Backup/restore API: activity tasks, stepslib, id mapping, files, decode rules, round-trip tests |
+| `moodle-routing-rest-api` | Routing Engine, `#[route]`, `/api/rest/v2`, 5.3 `#[scopeset]`, OAuth 2 + personal access tokens, DI |
+| `moodle-report-builder` | System reports, datasources, entities, columns, filters, conditions |
+| `moodle-forms` | `moodleform`, dynamic/modal forms, editor + filemanager, `mod_form.php` |
+| `moodle-events-logging` | Events API: defining, triggering, observers, logstores, event tests |
+| `moodle-react-design-system` | 5.2+ React/ESM: `js/esm/src`, import maps, `render_react_component()`, Design System tokens, colour modes, Jest |
 
 ### Slash commands
 
@@ -162,6 +186,7 @@ Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-
 | `/moodle-codestyle` | Run `phpcs` with Moodle ruleset |
 | `/moodle-mustache-lint` | Lint Mustache templates: a11y, security, hard-coded strings |
 | `/moodle-capability-audit` | Cross-check `db/access.php` against runtime `has_capability` use |
+| `/moodle-marketplace-check` | Pre-submission check for the [Moodle Marketplace](https://marketplace.moodle.com): official approval blockers, metadata, coding — PASS/WARN/FAIL with fixes |
 
 ### Subagents
 
@@ -182,7 +207,7 @@ Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-
 
 ```
 local/attendance_export/
-├── version.php                            # 2026050200, requires 2024042200
+├── version.php                            # 2026120800, requires 2026100500 (5.3 LTS)
 ├── settings.php                           # admin_setting_configtext for default delimiter
 ├── lib.php                                # local_attendance_export_extend_navigation()
 ├── cli/export.php                         # require($CFG->libdir . '/clilib.php'); cli params
@@ -207,6 +232,18 @@ See [EXAMPLES.md](EXAMPLES.md) for 30+ prompts covering scaffolding, upgrades, t
 
 ---
 
+## Benchmark
+
+Same prompt, two runs: Claude Code alone vs. Claude Code + moodle-dev. Output is scored with `phpcs --standard=moodle` ([moodle-cs](https://github.com/moodlehq/moodle-cs)) and 9 Moodle checks: GPL header, `MOODLE_INTERNAL`, `version.php`, privacy provider, lang strings, no superglobals, `require_login`, sesskey, SQL placeholders.
+
+```
+bench/run.sh            # needs claude CLI, php, composer; 2 runs per prompt in bench/prompts/
+```
+
+Results land in `bench/results/<date>/RESULTS.md`. Add your own prompts to `bench/prompts/` — PRs with new tasks welcome.
+
+<!-- Paste the Totals table from bench/results/<date>/RESULTS.md here. -->
+
 ## Comparison
 
 |  | Vanilla Claude | + moodle-dev |
@@ -222,6 +259,8 @@ See [EXAMPLES.md](EXAMPLES.md) for 30+ prompts covering scaffolding, upgrades, t
 | Knows Moodle 4.4 Hooks API | no | yes |
 | Generates `pluginfile.php` callback | no | yes |
 | Mobile app remote templates | no | yes |
+| Moodle Marketplace approval blockers | no | `/moodle-marketplace-check` |
+| Detects target Moodle version (`$branch`) | no | yes |
 
 ---
 
@@ -238,7 +277,11 @@ adapters/               # generated per-assistant — DO NOT hand-edit
   copilot/.github/copilot-instructions.md + chatmodes/*.chatmode.md
   aider/CONVENTIONS.md + skills/ + commands/
   continue/config.yaml + rules/ + prompts/
+  agents/AGENTS.md + .moodle-dev/   # AGENTS.md standard (Codex, Gemini CLI, Windsurf, ...)
   generic/PROMPTS.md    # paste-anywhere single-file bundle
+
+bench/                  # before/after benchmark: prompts, run.sh, score.py
+docs/demo/demo.tape     # vhs script for the README demo GIF
 
 scripts/build-adapters.py   # regenerates adapters/ from canonical files
 install.sh                  # one-liner adapter installer for non-Claude assistants
@@ -264,6 +307,7 @@ SECURITY.md                 # vulnerability disclosure policy
 
 | Moodle | Status |
 |--------|--------|
+| 5.3    | supported (**LTS**, default target — route scopes, Classic removed, colour modes; released 2026-10-05) |
 | 5.2    | supported (PHP 8.3 min, `/public` doc-root, React core, Oracle dropped — releases 2026-04-20) |
 | 5.1    | supported (PHP 8.2 min, `/public` doc-root introduced, Routing Engine) |
 | 5.0    | supported |
@@ -273,7 +317,7 @@ SECURITY.md                 # vulnerability disclosure policy
 | 4.2    | supported (`core_external` namespace) |
 | ≤ 4.1  | best-effort (older external_api) |
 
-PHP support: 8.1+ for Moodle 4.x, 8.2+ for 5.0/5.1, 8.3+ for 5.2. PHP 8.4 tested on 5.1+. Some skills note Moodle-version-specific differences.
+PHP support: 8.1+ for Moodle 4.x, 8.2+ for 5.0/5.1, 8.3+ for 5.2/5.3. PHP 8.4 tested on 5.1+. Some skills note Moodle-version-specific differences.
 
 ---
 
@@ -285,7 +329,7 @@ PHP support: 8.1+ for Moodle 4.x, 8.2+ for 5.0/5.1, 8.3+ for 5.2. PHP 8.4 tested
 - [ ] `moodle-analytics` skill (analytics models)
 - [ ] `moodle-cli-script` slash command
 - [ ] `moodle-translation-export` slash command
-- [ ] MCP server wrapping `moodledev.io` docs search
+- [x] MCP server wrapping `moodledev.io` docs search — [`moodle-mcp`](https://github.com/SaadRahman01/moodle-mcp)
 - [ ] MCP server for live Moodle dev instance (XMLDB editor, purge caches)
 
 Vote / request: [open an issue](https://github.com/SaadRahman01/claude-moodle-dev/issues/new/choose).
@@ -308,7 +352,7 @@ PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Quick path:
 
 MIT — see [LICENSE](LICENSE).
 
-Code Claude generates with these skills should ship as **GPL-3.0-or-later** to be Moodle plugin directory compatible.
+Code Claude generates with these skills should ship as **GPL-3.0-or-later** to be accepted on the Moodle Marketplace.
 
 ---
 

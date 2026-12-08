@@ -5,6 +5,27 @@ All notable changes to `moodle-dev` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- 7 skills: `moodle-ai-subsystem`, `moodle-backup-restore`, `moodle-routing-rest-api`, `moodle-report-builder`, `moodle-forms`, `moodle-events-logging`, `moodle-react-design-system`, each verified against the Moodle v5.3.0 source.
+- `/moodle-marketplace-check`: pre-submission check against the official plugin contribution checklist and approval blockers (the Plugins Directory moved to the Moodle Marketplace).
+- Version detection: `moodle-plugin-development`, `/moodle-new-plugin` and `moodle-scaffolder` read the site's `$branch` from `public/version.php` / `version.php` and adjust advice.
+- `AGENTS.md` adapter (`adapters/agents/`, `./install.sh agents`) for Codex, Gemini CLI, Windsurf, Cline, Zed and Kiro. Merges into an existing `AGENTS.md` between markers.
+- `bench/`: before/after benchmark (Claude Code with vs. without moodle-dev), scored with `phpcs --standard=moodle` plus 9 Moodle checks.
+- `docs/demo/demo.tape`: vhs script for the README demo GIF.
+- `.github/social-preview.png` (1280×640) rendered from the SVG.
+
+### Changed
+
+- README: Benchmark section, AGENTS.md install, 5.3 LTS compatibility row, new skills/commands.
+- Continue adapter `config.yaml` version now follows `plugin.json` (was hard-coded `0.3.0`).
+
+### Fixed
+
+- README told users to `pipx install moodle-mcp`, but that PyPI name belongs to an unrelated project. It now installs from GitHub until `moodledev-mcp` is published.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added
