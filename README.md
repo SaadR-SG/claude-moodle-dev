@@ -242,14 +242,24 @@ bench/run.sh            # needs Claude Code (CLI or VS Code extension), php, com
 
 Results land in `$TMPDIR/moodle-dev-bench/<date>/RESULTS.md` (outside the repo, so the baseline cannot read the skills). Works with the Claude Code CLI or the VS Code extension's bundled binary; override with `CLAUDE_BIN`. Add your own prompts to `bench/prompts/` — PRs with new tasks welcome.
 
-**First run (2026-12-08, Claude Code 2.1.259, default model, 3 prompts × 1 run each):**
+**Round 2 (2026-12-08, Claude Code 2.1.259, default model, 6 prompts × 3 runs × 2 variants = 36 runs):**
 
-| Variant | phpcs errors | phpcs warnings | Moodle checks |
-| --- | ---: | ---: | ---: |
-| baseline | 25 | 12 | 26/27 |
-| with moodle-dev | 17 | 6 | 25/27 |
+| | baseline | with moodle-dev |
+| --- | ---: | ---: |
+| **5.3 REST API task:** route in `classes/route/api` + `#[scopeset]` | 0/3 runs | **3/3 runs** |
+| Task-specific checks (backup/restore, route scopes, Hooks API) | 58/66 | **66/66** |
+| Runs that shipped PHPUnit tests | 0/18 | **12/18** |
+| Runs missing the privacy provider (Marketplace blocker) | 4/18 | **1/18** |
+| Generic Moodle checks (GPL header, `require_login`, sesskey, SQL placeholders…) | 158/162 | 160/162 |
+| phpcs errors per run (avg) | 8.4 | 15.0 (9.7 excluding test files) |
+| Runs that invoked a moodle-dev skill | — | 16/18 |
 
-What it shows: today's models already get Moodle basics right (sesskey, `require_login`, placeholders) — both variants pass nearly every check. moodle-dev's gain is in code-checker cleanliness (−32% errors, −50% warnings; e.g. 16 missing docblocks → 0 on the block task). It also exposed gaps we're fixing: one run skipped the privacy provider. One run per prompt is within run-to-run noise — treat this as a baseline, not a verdict. Harder, version-specific prompts are next.
+What it shows:
+- **Where it matters most is new APIs.** Without moodle-dev, the model never put the 5.3 REST route where the Routing Engine expects it and never declared scopes. With it, every run did. It also writes tests and remembers the privacy provider.
+- **On security basics, today's model is already good** without help. Both variants pass nearly every generic check.
+- **Code style is not improved:** phpcs errors vary a lot between runs (9–44 on the same prompt), and the extra test files add more. The most common error in both variants is a blank line after `{`. Run `phpcbf --standard=moodle` on generated code; an automatic fixer is on the roadmap.
+
+Raw per-task results: [`bench/RESULTS-2026-12-08.md`](bench/RESULTS-2026-12-08.md).
 
 ## Comparison
 
@@ -330,6 +340,7 @@ PHP support: 8.1+ for Moodle 4.x, 8.2+ for 5.0/5.1, 8.3+ for 5.2/5.3. PHP 8.4 te
 
 ## Roadmap
 
+- [ ] Auto-fix hook: run `phpcbf --standard=moodle` on PHP files Claude writes (benchmark shows style rules alone don't stick)
 - [ ] `moodle-question-bank` skill (qtype/qbank deeper coverage)
 - [ ] `moodle-h5p` skill
 - [ ] `moodle-lti-tool` skill (LTI 1.3 tool/provider)
