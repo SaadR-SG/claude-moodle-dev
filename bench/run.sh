@@ -10,6 +10,8 @@
 #      BENCH_JOBS=4        parallel runs (default 2)
 #      BENCH_ONLY='0[4-6]' only prompts whose filename matches this glob
 #      BENCH_MODEL=...     pin a model; CLAUDE_BIN=/path/to/claude
+# Re-running with the same results-dir resumes: finished runs are kept, failed ones
+# (e.g. usage limit hit) are redone.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -61,7 +63,14 @@ for prompt in "$ROOT"/bench/prompts/$ONLY.txt; do
   name="$(basename "$prompt" .txt)"
   for r in $(seq 1 "$REPS"); do
     for variant in baseline with-moodle-dev; do
-      printf '%s\t%s\t%s\n' "$prompt" "$variant" "$OUT/$name/$variant/r$r" >> "$jobs_file"
+      d="$OUT/$name/$variant/r$r"
+      # Resume: skip runs that already finished without an API/usage-limit error.
+      if [ -f "$d/.transcript.jsonl" ] && grep -q '"type":"result"' "$d/.transcript.jsonl" \
+         && ! grep -q '"is_error":true' "$d/.transcript.jsonl"; then
+        continue
+      fi
+      rm -rf "$d"
+      printf '%s\t%s\t%s\n' "$prompt" "$variant" "$d" >> "$jobs_file"
     done
   done
 done
