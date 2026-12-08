@@ -1,0 +1,4 @@
+Create a Moodle block plugin called block_upcomingdeadlines in ./blocks/upcomingdeadlines for Moodle 5.3.
+It shows the current user's assignment due dates in the next 7 days for the current course,
+rendered with a Mustache template. Make the number of days configurable per block instance.
+Write all files needed. Do not ask questions; make reasonable assumptions.

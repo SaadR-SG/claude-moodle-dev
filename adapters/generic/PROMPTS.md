@@ -273,6 +273,315 @@ moodle.org reviewers run a11y checks. Common rejection reasons:
 
 ---
 
+### moodle-ai-subsystem
+
+> Use when building on Moodle's AI subsystem (core_ai, 4.5+) — writing aiprovider_* or aiplacement_* plugins, calling \core_ai\aiactions\* (generate_text, generate_image, summarise_text, explain_text) via \core_ai\manager::process_action(), process_<action> classes, provider instances and action settings, rate limits, AI policy acceptance, ai_action_register logging, privacy, and 4.5 → 5.3 changes (Anthropic provider, report_aiusage).
+
+# Moodle AI Subsystem
+
+## Overview
+
+`core_ai` (Moodle 4.5+, code in `ai/`, `public/ai/` from 5.1) splits AI work into three parts. **Actions** (`\core_ai\aiactions\*`) are typed requests. **Placements** (`aiplacement_*`, in `ai/placement/`) own the UI and decide who may run an action where. **Providers** (`aiprovider_*`, in `ai/provider/`) are thin wrappers that turn an action into an external API call. Everything goes through `\core_ai\manager`. Golden rule: placements never know about providers, and providers never know about placements.
+
+## When to Use
+
+- Adding an LLM/image backend (new `aiprovider_*`)
+- Exposing AI features in a new UI surface (new `aiplacement_*`)
+- Calling `generate_text` / `summarise_text` etc. from your own plugin
+- Debugging "No providers available", rate-limit 429s, or missing AI buttons
+- Porting a 4.5 provider to 5.0+ provider instances
+
+**Skip when:** calling an external AI API directly without `core_ai`. Don't do that: you lose admin control, logging, policy and rate limits.
+
+## Process flow
+
+```
+placement / plugin
+  -> new \core_ai\aiactions\generate_text(contextid:, userid:, prompttext:)
+  -> \core\di::get(\core_ai\manager::class)->process_action($action)
+       -> get_providers_for_actions([$action::class], enabledonly: true)  // ordered, enabled, configured
+       -> for each provider: new aiprovider_x\process_<basename>($provider, $action)->process()
+            -> $provider->is_request_allowed($action)   // rate limits
+            -> query_ai_api(): array                       // your HTTP call
+            -> response_<basename>::set_response_data()
+       -> store_action_result(): $action->store() + ai_action_register row
+       -> first successful response wins; else last failure returned
+```
+
+Manager resolves the processor by convention: `<provider namespace>\process_<action basename>`. Missing class = fatal error.
+
+## Calling an action from your plugin
+
+```php
+use core_ai\aiactions\generate_text;
+use core_ai\manager;
+
+$context = \core\context\course::instance($courseid);
+require_capability('local_example:useai', $context); // your own cap: placements/callers own access control
+
+$manager = \core\di::get(manager::class);
+if (!$manager->is_action_available(generate_text::class)) {
+    throw new \moodle_exception('noaiavailable', 'local_example');
+}
+if (!manager::get_user_policy_status($USER->id)) {
+    throw new \moodle_exception('aipolicynotaccepted', 'local_example'); // UI must collect acceptance first
+}
+
+$action = new generate_text(
+    contextid: $context->id,
+    userid: $USER->id,
+    prompttext: $prompt,
+);
+$response = $manager->process_action($action); // \core_ai\aiactions\responses\response_generate_text
+
+if (!$response->get_success()) {
+    debugging($response->get_errorcode() . ': ' . $response->get_errormessage());
+    return null;
+}
+$text = $response->get_response_data()['generatedcontent'];
+```
+
+Core actions and constructor args (all named; `contextid` first):
+
+| Action | Extra args | Since |
+|---|---|---|
+| `generate_text` | `userid`, `prompttext` | 4.5 |
+| `summarise_text` | `userid`, `prompttext` | 4.5 |
+| `generate_image` | `userid`, `prompttext`, `quality`, `aspectratio`, `numimages`, `style` | 4.5 |
+| `explain_text` | `userid`, `prompttext` | 5.0 |
+
+Response data keys (`response_generate_text`): `id`, `fingerprint`, `generatedcontent`, `finishreason`, `prompttokens`, `completiontokens`, `model`.
+
+## Writing a placement (`aiplacement_*`)
+
+`ai/placement/example/classes/placement.php`:
+
+```php
+<?php
+namespace aiplacement_example;
+
+class placement extends \core_ai\placement {
+    #[\Override]
+    public static function get_action_list(): array { // static from 5.0; instance method in 4.5
+        return [\core_ai\aiactions\summarise_text::class];
+    }
+
+    #[\Override]
+    public static function is_available_in_context(\context $context): bool { // 5.3+
+        return in_array($context->contextlevel, [CONTEXT_COURSE, CONTEXT_MODULE]);
+    }
+
+    #[\Override]
+    public static function get_actions_available(\context $context, bool $checkcontext = true): array { // 5.3+
+        return utils::get_actions_available($context, $checkcontext);
+    }
+}
+```
+
+Availability check (mirror `aiplacement_editor\utils`):
+
+```php
+$aimanager = \core\di::get(\core_ai\manager::class);
+$ok = has_capability('aiplacement/example:summarise_text', $context)
+    && $aimanager->is_action_available($actionclass)
+    && $aimanager->is_action_enabled('aiplacement_example', $actionclass)
+    && $aimanager->is_action_enabled_in_context($context, $actionclass); // 5.1+, honours course enableaitools
+```
+
+Also required: `db/access.php` (one cap per action, e.g. `aiplacement/example:summarise_text`), `db/services.php` + `classes/external/*` to run actions over AJAX, `classes/privacy/provider.php` (`null_provider` if you store nothing), `version.php`. Gate UI on policy with the `core_ai/policy` AMD module (`getPolicyStatus(userid)`, `acceptPolicy()`; backed by `core_ai_get_policy_status` / `core_ai_set_policy_status`).
+
+## Writing a provider (`aiprovider_*`, 5.0+)
+
+```
+ai/provider/example/
+  version.php
+  classes/provider.php
+  classes/abstract_processor.php        # optional shared HTTP logic
+  classes/process_generate_text.php     # one per supported action
+  classes/hook_listener.php
+  classes/privacy/provider.php
+  db/hooks.php
+  lang/en/aiprovider_example.php
+```
+
+`classes/provider.php`:
+
+```php
+<?php
+namespace aiprovider_example;
+
+use Psr\Http\Message\RequestInterface;
+
+class provider extends \core_ai\provider {
+    #[\Override]
+    public static function get_action_list(): array {
+        return [
+            \core_ai\aiactions\generate_text::class,
+            \core_ai\aiactions\summarise_text::class,
+        ];
+    }
+
+    #[\Override]
+    public function is_provider_configured(): bool {
+        return !empty($this->config['apikey']); // instance config from the provider form
+    }
+
+    #[\Override]
+    public function add_authentication_headers(RequestInterface $request): RequestInterface {
+        return $request->withAddedHeader('Authorization', 'Bearer ' . $this->config['apikey']);
+    }
+}
+```
+
+`classes/process_generate_text.php`:
+
+```php
+<?php
+namespace aiprovider_example;
+
+use core\http_client;
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\RequestOptions;
+
+class process_generate_text extends \core_ai\process_base {
+    #[\Override]
+    protected function query_ai_api(): array {
+        $request = new Request('POST', '', ['Content-Type' => 'application/json'], json_encode([
+            'model' => $this->provider->actionconfig[$this->action::class]['settings']['model'] ?? 'default',
+            'prompt' => $this->action->get_configuration('prompttext'),
+            'user' => $this->provider->generate_userid($this->action->get_configuration('userid')),
+        ]));
+        $request = $this->provider->add_authentication_headers($request);
+
+        $response = \core\di::get(http_client::class)->send($request, [
+            'base_uri' => 'https://api.example.com/v1/generate',
+            RequestOptions::HTTP_ERRORS => false,
+        ]);
+        if ($response->getStatusCode() !== 200) {
+            // 5.1+: build error arrays via core_ai\error\factory (includes 'error' key).
+            return \core_ai\error\factory::create($response->getStatusCode(), $response->getReasonPhrase())
+                ->get_error_details();
+        }
+        $body = json_decode($response->getBody()->getContents());
+        return [
+            'success' => true,
+            'id' => $body->id,
+            'fingerprint' => null,
+            'generatedcontent' => $body->text,
+            'finishreason' => $body->stop_reason,
+            'prompttokens' => $body->usage->input_tokens,
+            'completiontokens' => $body->usage->output_tokens,
+            'model' => $body->model,
+        ];
+    }
+}
+```
+
+Instance settings form, via hook. `db/hooks.php`:
+
+```php
+<?php
+defined('MOODLE_INTERNAL') || die();
+
+$callbacks = [
+    [
+        'hook' => \core_ai\hook\after_ai_provider_form_hook::class,
+        'callback' => \aiprovider_example\hook_listener::class . '::set_form_definition_for_aiprovider_example',
+    ],
+];
+```
+
+`classes/hook_listener.php`:
+
+```php
+<?php
+namespace aiprovider_example;
+
+use core_ai\hook\after_ai_provider_form_hook;
+
+class hook_listener {
+    public static function set_form_definition_for_aiprovider_example(after_ai_provider_form_hook $hook): void {
+        if ($hook->plugin !== 'aiprovider_example') {
+            return; // hook fires for every provider
+        }
+        $hook->mform->addElement('passwordunmask', 'apikey', get_string('apikey', 'aiprovider_example'), ['size' => 75]);
+        $hook->mform->addRule('apikey', get_string('required'), 'required', null, 'client');
+    }
+}
+```
+
+Values land in `$this->config` (JSON in `ai_providers.config`). Per-action settings (model, endpoint, system instruction): override static `get_action_settings(string $action, array $customdata = []): action_settings_form|bool` returning a subclass of `\core_ai\form\action_settings_form`, plus `get_action_setting_defaults()`; read them via `$this->provider->actionconfig[$action::class]['settings']`. Extra per-model fields: `\core_ai\hook\after_ai_action_settings_form_hook` + models extending `\core_ai\aimodel\base` (5.0+). See `aiprovider_openai` / `aiprovider_anthropic` in core.
+
+## Rate limits
+
+- 5.0+: core `ai_provider_form` adds `enableuserratelimit` / `userratelimit` / `enableglobalratelimit` / `globalratelimit` to every instance; `\core_ai\provider::is_request_allowed()` enforces them via `\core_ai\rate_limiter` (`check_user_rate_limit()`, `check_global_rate_limit()`). Don't reimplement.
+- `process_base::process()` calls `is_request_allowed()` before `query_ai_api()`; a limit hit returns errorcode 429 and the manager tries the next provider instance.
+- 4.5: each provider declares these as `settings.php` admin settings and implements its own `is_request_allowed()` (see 4.5 `aiprovider_openai\provider`).
+
+## Policy acceptance
+
+- Users must accept the site AI policy before using placements. Stored in `ai_policy_register`, cached in `core/ai_policy`.
+- `manager::get_user_policy_status($userid)` / `manager::user_policy_accepted($userid, $contextid)`.
+- Capabilities: `moodle/ai:acceptpolicy`, `moodle/ai:fetchpolicy`, `moodle/ai:fetchanyuserpolicystatus`, `moodle/ai:viewaipolicyacceptancereport`.
+- `process_action()` does **not** check policy. Your placement or caller must.
+
+## Privacy
+
+- Core logs every call in `ai_action_register` (user, context, provider, model, tokens, errors) and the prompt/response in `ai_action_<basename>`. `core_ai\privacy\provider` handles export/delete for these. Don't duplicate them.
+- Providers: declare the external system with `add_external_location_link('aiprovider_example', [...fields], 'privacy:metadata:...:externalpurpose')`. Send `$provider->generate_userid()` (SHA-256 of `siteidentifier` + userid), never the raw user id.
+- Placements that store nothing: `implements \core_privacy\local\metadata\null_provider`.
+
+## version.php
+
+```php
+<?php
+defined('MOODLE_INTERNAL') || die();
+
+$plugin->component = 'aiprovider_example';  // or 'aiplacement_example'
+$plugin->version   = 2026120800;
+$plugin->requires  = 2025041400;            // 5.0+ for instance-based providers; check your target branch
+$plugin->maturity  = MATURITY_STABLE;
+```
+
+## Moodle version notes
+
+| Version | Change |
+|---|---|
+| 4.5 LTS | `core_ai` introduced: actions `generate_text`, `generate_image`, `summarise_text`; one config per provider plugin via `settings.php` + `admin_settingspage_provider`; manager methods mostly static; `placement::get_action_list()` non-static |
+| 5.0 | Provider **instances** (`ai_providers` table, `core_ai\hook\after_ai_provider_form_hook`, instance `config`/`actionconfig`); `explain_text` action; `get_action_list()` static on provider and placement; manager methods instance-based (`get_providers_for_actions`, `is_action_enabled(..., $instanceid)`); `after_ai_action_settings_form_hook`, `\core_ai\aimodel\base`; `action_settings_form` adds its own buttons |
+| 5.1 | Code under `public/ai/`; `core_ai\error\factory` / `core_ai\error\base` (responses gain `error`); `manager::is_action_enabled_in_context()` and course-level `enableaitools` |
+| 5.3 LTS | `aiprovider_anthropic` (Claude: generate/summarise/explain text, `x-api-key` + `anthropic-version` headers) (MDL-88674); `aiactions\base` uses `static::get_basename()` in `get_name()`, `get_description()`, `get_system_instruction()`, `get_response_classname()` so subclass overrides take effect (MDL-89357); `prompttokens`/`completiontokens` moved from `ai_action_*` child tables to `ai_action_register` (MDL-89123); `ai_action_register.courseid` + `report_aiusage` with `report/aiusage:view` / `report/aiusage:viewown` (MDL-80893); `placement::is_available_in_context()` / `get_actions_available()` |
+
+## Common Mistakes
+
+| Mistake | Fix |
+|---|---|
+| Calling the vendor API directly from a plugin | Build an action and use `manager::process_action()` |
+| Placement referencing a specific provider | Never. Manager picks enabled, configured instances in admin order |
+| Provider doing capability checks | Access control belongs to the placement/caller |
+| No `process_<action>` class for an action in `get_action_list()` | Manager instantiates it by name. Add one per action |
+| `is_provider_configured()` not overridden | Defaults to `false`. Provider is silently skipped |
+| Hook listener without `$hook->plugin !== 'aiprovider_x'` guard | Your fields appear on every provider's form |
+| Assuming `process_action()` enforces AI policy | It doesn't. Check `get_user_policy_status()` / use `core_ai/policy` |
+| Reading tokens from `ai_action_generate_text` on 5.3 | Moved to `ai_action_register` (MDL-89123) |
+| Using `get_config('aiprovider_x', ...)` in a 5.0+ provider | Use `$this->config` / `$this->actionconfig` (per instance) |
+| Sending `$USER->id` or email to the vendor | Use `$provider->generate_userid()`; declare external location in privacy |
+| Ignoring `get_success()` | Failed responses still return; check and show `get_errormessage()` |
+| Placement without `aiplacement/<name>:<action>` caps | Define one per action in `db/access.php` and check it |
+
+## References
+
+- AI subsystem overview: https://moodledev.io/docs/5.3/apis/subsystems/ai
+- AI plugins: https://moodledev.io/docs/5.3/apis/plugintypes/ai
+- Providers: https://moodledev.io/docs/5.3/apis/plugintypes/ai/provider
+- Placements: https://moodledev.io/docs/5.3/apis/plugintypes/ai/placement
+- 4.5 provider docs (settings.php model): https://moodledev.io/docs/4.5/apis/plugintypes/ai/provider
+- Hooks API: https://moodledev.io/docs/5.3/apis/core/hooks
+- Privacy API: https://moodledev.io/docs/5.3/apis/subsystems/privacy
+
+
+---
+
 ### moodle-amd-javascript
 
 > Use when writing JavaScript for Moodle — AMD modules, ES6 source, grunt build, RequireJS loading, core/ajax + core/str + core/templates + core/modal + core/notification, Mustache template hydration, and AMD unit tests.
@@ -527,6 +836,329 @@ Moodle's AMD has limited unit-test infrastructure. Options:
 
 ---
 
+### moodle-backup-restore
+
+> Use when adding or fixing Moodle backup/restore support in a plugin — backup/moodle2/ tasks and stepslib files, backup_nested_element, set_source_table, annotate_ids, annotate_files, userinfo, restore_path_element, process_* methods, apply_activity_instance, set_mapping, get_mappingid, add_related_files, encode_content_links, decode rules, restore log rules, backup_local_plugin, block/qtype/format backup, and backup_controller/restore_controller tests.
+
+# Moodle Backup & Restore API
+
+## Overview
+
+Backup runs a *plan* of *tasks*, each made of *steps*. A plugin supplies one task class plus a structure step that maps DB rows to XML (`backup_nested_element` tree). Restore mirrors it: a task plus a structure step that registers `restore_path_element`s and handles each via `process_<name>()`. Old ids are mapped to new ids through the `backup_ids` temp table (`set_mapping` / `get_mappingid`). All files live in `<plugin>/backup/moodle2/` — backup and restore share the folder.
+
+## When to Use
+
+- New activity module needs duplicate / import / course backup support
+- Restored activity loses user data, files, or has broken internal links
+- Local plugin, course format, block or question type must attach data to a course backup
+- Writing PHPUnit coverage for a backup/restore round-trip
+
+**Skip when:** you need GDPR export/deletion — that is the Privacy API (`moodle-privacy-gdpr`).
+
+## File layout (activity module `mod_foobar`)
+
+```
+mod/foobar/
+  lib.php                                         # foobar_supports(): FEATURE_BACKUP_MOODLE2 => true
+  backup/moodle2/
+    backup_foobar_activity_task.class.php         # class backup_foobar_activity_task
+    backup_foobar_stepslib.php                    # class backup_foobar_activity_structure_step
+    restore_foobar_activity_task.class.php        # class restore_foobar_activity_task
+    restore_foobar_stepslib.php                   # class restore_foobar_activity_structure_step
+```
+
+Without `FEATURE_BACKUP_MOODLE2 => true` in `foobar_supports()` the module is silently skipped (and cannot be duplicated).
+
+## Backup task
+
+```php
+<?php
+defined('MOODLE_INTERNAL') || die();
+
+require_once($CFG->dirroot . '/mod/foobar/backup/moodle2/backup_foobar_stepslib.php');
+
+class backup_foobar_activity_task extends backup_activity_task {
+    protected function define_my_settings() {}
+
+    protected function define_my_steps() {
+        $this->add_step(new backup_foobar_activity_structure_step('foobar_structure', 'foobar.xml'));
+    }
+
+    public static function encode_content_links($content) {
+        global $CFG;
+        $base = preg_quote($CFG->wwwroot, '/');
+
+        $search = "/(" . $base . "\/mod\/foobar\/index.php\?id\=)([0-9]+)/";
+        $content = preg_replace($search, '$@FOOBARINDEX*$2@$', $content);
+
+        $search = "/(" . $base . "\/mod\/foobar\/view.php\?id\=)([0-9]+)/";
+        $content = preg_replace($search, '$@FOOBARVIEWBYID*$2@$', $content);
+
+        return $content;
+    }
+}
+```
+
+## Backup structure step
+
+```php
+<?php
+class backup_foobar_activity_structure_step extends backup_activity_structure_step {
+    protected function define_structure() {
+        $userinfo = $this->get_setting_value('userinfo');
+
+        // 1. Elements: (name, attributes, final elements). Never list the parent FK column.
+        $foobar = new backup_nested_element('foobar', ['id'], [
+            'name', 'intro', 'introformat', 'grade', 'timeopen', 'timemodified']);
+        $entries = new backup_nested_element('entries');
+        $entry = new backup_nested_element('entry', ['id'], [
+            'userid', 'groupid', 'text', 'textformat', 'timecreated']);
+
+        // 2. Tree.
+        $foobar->add_child($entries);
+        $entries->add_child($entry);
+        // 3. Sources. Settings-only data always; user data only when userinfo is on.
+        $foobar->set_source_table('foobar', ['id' => backup::VAR_ACTIVITYID]);
+        if ($userinfo) {
+            $entry->set_source_table('foobar_entries', ['foobarid' => backup::VAR_PARENTID], 'id ASC');
+        }
+
+        // 4. Annotate referenced ids so users/groups/scales are included and remapped.
+        $entry->annotate_ids('user', 'userid');
+        $entry->annotate_ids('group', 'groupid');
+
+        // 5. Files: (component, filearea, itemid element name or null).
+        $foobar->annotate_files('mod_foobar', 'intro', null);   // Area without itemid.
+        $entry->annotate_files('mod_foobar', 'entry', 'id');    // itemid = entry id.
+        return $this->prepare_activity_structure($foobar);
+    }
+}
+```
+
+- `backup::VAR_PARENTID` = id of the nearest parent element; `'../../id'` also works. Others: `VAR_COURSEID`, `VAR_MODID` (cmid), `VAR_CONTEXTID`.
+- `set_source_sql($sql, $params)` for joins; wrap literal params with `backup_helper::is_sqlparam($value)`.
+
+## Restore task
+
+```php
+<?php
+defined('MOODLE_INTERNAL') || die();
+
+require_once($CFG->dirroot . '/mod/foobar/backup/moodle2/restore_foobar_stepslib.php');
+
+class restore_foobar_activity_task extends restore_activity_task {
+    protected function define_my_settings() {}
+
+    protected function define_my_steps() {
+        $this->add_step(new restore_foobar_activity_structure_step('foobar_structure', 'foobar.xml'));
+    }
+
+    // (table, text fields, mapping name of the row).
+    public static function define_decode_contents() {
+        return [
+            new restore_decode_content('foobar', ['intro'], 'foobar'),
+            new restore_decode_content('foobar_entries', ['text'], 'foobar_entry'),
+        ];
+    }
+
+    public static function define_decode_rules() {
+        return [
+            new restore_decode_rule('FOOBARVIEWBYID', '/mod/foobar/view.php?id=$1', 'course_module'),
+            new restore_decode_rule('FOOBARINDEX', '/mod/foobar/index.php?id=$1', 'course'),
+        ];
+    }
+
+    public static function define_restore_log_rules() {
+        return [
+            new restore_log_rule('foobar', 'add', 'view.php?id={course_module}', '{foobar}'),
+            new restore_log_rule('foobar', 'update', 'view.php?id={course_module}', '{foobar}'),
+            new restore_log_rule('foobar', 'view', 'view.php?id={course_module}', '{foobar}'),
+        ];
+    }
+
+}
+```
+
+Optional: `define_restore_log_rules_for_course()` for course-level entries (cmid = 0), e.g. `'view all'`. The base class throws `coding_exception` if `define_decode_contents()`, `define_decode_rules()` or `define_restore_log_rules()` are missing — return `[]` when there is nothing to declare.
+
+## Restore structure step
+
+```php
+<?php
+class restore_foobar_activity_structure_step extends restore_activity_structure_step {
+    protected function define_structure() {
+        $paths = [];
+        $userinfo = $this->get_setting_value('userinfo');
+
+        $paths[] = new restore_path_element('foobar', '/activity/foobar');
+        if ($userinfo) {
+            $paths[] = new restore_path_element('foobar_entry', '/activity/foobar/entries/entry');
+        }
+
+        return $this->prepare_activity_structure($paths);
+    }
+
+    protected function process_foobar($data) {
+        global $DB;
+        $data = (object)$data;
+        $data->course = $this->get_courseid();
+        $data->timeopen = $this->apply_date_offset($data->timeopen);
+
+        $newitemid = $DB->insert_record('foobar', $data);
+        $this->apply_activity_instance($newitemid);   // Sets 'foobar' mapping + cm instance.
+    }
+
+    protected function process_foobar_entry($data) {
+        global $DB;
+        $data = (object)$data;
+        $oldid = $data->id;
+
+        $data->foobarid = $this->get_new_parentid('foobar');
+        $data->userid = $this->get_mappingid('user', $data->userid);
+        $data->groupid = $this->get_mappingid('group', $data->groupid);
+
+        $newitemid = $DB->insert_record('foobar_entries', $data);
+        // 4th arg true = this mapping carries files (needed by add_related_files below).
+        $this->set_mapping('foobar_entry', $oldid, $newitemid, true);
+    }
+
+    protected function after_execute() {
+        $this->add_related_files('mod_foobar', 'intro', null);
+        $this->add_related_files('mod_foobar', 'entry', 'foobar_entry');
+    }
+}
+```
+
+- Path element name `X` → method `process_X()`. Path mirrors XML: `/activity/<root>/<wrapper>/<element>`.
+- `get_mappingid($itemname, $oldid, $ifnotfound = false)` returns `$ifnotfound` when the target was not restored (e.g. user excluded) — handle that instead of inserting `0`/`false` blindly.
+- Scales are stored negative: `-($this->get_mappingid('scale', abs($data->scale)))` (see `mod_forum`).
+- `after_restore()` runs once the whole course is restored — use it for fixups that need other activities' mappings.
+
+## Other plugin types
+
+**Blocks** — `blocks/<name>/backup/moodle2/backup_<name>_block_task.class.php` extends `backup_block_task`; implement `define_my_settings()`, `define_my_steps()`, `get_fileareas()` (e.g. `['content']`), `get_configdata_encoded_attributes()` (e.g. `['text']`), `encode_content_links()`. Restore: `restore_<name>_block_task` extends `restore_block_task` with the same file/config methods plus `define_decode_contents()` / `define_decode_rules()`. Blocks with own tables use `backup_block_structure_step` / `prepare_block_structure()`.
+
+**Local plugins** — attach to a connection point; method name is `define_<element>_plugin_structure()`. Points include `course`, `section`, `module`, `grade_item`, `question`.
+
+`local/foo/backup/moodle2/backup_local_foo_plugin.class.php`:
+
+```php
+<?php
+class backup_local_foo_plugin extends backup_local_plugin {
+    protected function define_course_plugin_structure() {
+        $plugin = $this->get_plugin_element();
+        $wrapper = new backup_nested_element($this->get_recommended_name());
+        $plugin->add_child($wrapper);
+
+        $setting = new backup_nested_element('setting', ['id'], ['name', 'value']);
+        $wrapper->add_child($setting);
+        $setting->set_source_table('local_foo', ['courseid' => backup::VAR_COURSEID]);
+
+        return $plugin;
+    }
+}
+```
+
+`local/foo/backup/moodle2/restore_local_foo_plugin.class.php`:
+
+```php
+<?php
+class restore_local_foo_plugin extends restore_local_plugin {
+    protected function define_course_plugin_structure() {
+        return [new restore_path_element('local_foo_setting', $this->get_pathfor('/setting'))];
+    }
+
+    public function process_local_foo_setting($data) {
+        global $DB;
+        $data = (object)$data;
+        $data->courseid = $this->task->get_courseid();
+        $DB->insert_record('local_foo', $data);
+    }
+}
+```
+
+`get_pathfor('/setting')` resolves to `/course/plugin_local_foo_course/setting`, matching `get_recommended_name()`. Restore plugins also get `after_execute_<element>()` / `after_restore_<element>()` hooks (e.g. `after_restore_course()`). Admin tools use the same pattern via `backup_tool_plugin` / `restore_tool_plugin`.
+
+**Course formats** — `backup_format_<name>_plugin` / `restore_format_<name>_plugin` in `course/format/<name>/backup/moodle2/`; connection points `course`, `section`, `module`. See `format_weeks`.
+
+**Question types** — `backup_qtype_<name>_plugin` extends `backup_qtype_plugin`, `restore_qtype_<name>_plugin` extends `restore_qtype_plugin`, both implementing `define_question_plugin_structure()`. Use `get_plugin_element(null, '../../qtype', '<name>')`, `add_question_question_answers()`, and only insert rows when `get_mappingid('question_created', $oldquestionid)` is set. Copy `qtype_truefalse`.
+
+## Testing a round-trip
+
+Duplicate-style (no user data, no zip) — the pattern used by core activity duplication:
+
+```php
+global $USER, $CFG;
+require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
+require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
+$bc = new backup_controller(backup::TYPE_1ACTIVITY, $cm->id, backup::FORMAT_MOODLE,
+    backup::INTERACTIVE_NO, backup::MODE_IMPORT, $USER->id);
+$backupid = $bc->get_backupid();
+$bc->execute_plan();
+$bc->destroy();
+$rc = new restore_controller($backupid, $targetcourse->id, backup::INTERACTIVE_NO,
+    backup::MODE_IMPORT, $USER->id, backup::TARGET_CURRENT_ADDING);
+$this->assertTrue($rc->execute_precheck());
+$rc->execute_plan();
+$rc->destroy();
+```
+
+With user data (`MODE_IMPORT` never includes users) — full course backup, as in core `restore_date_testcase`:
+
+```php
+$CFG->backup_file_logger_level = backup::LOG_NONE;
+set_config('backup_general_users', 1, 'backup');
+$bc = new backup_controller(backup::TYPE_1COURSE, $course->id, backup::FORMAT_MOODLE,
+    backup::INTERACTIVE_NO, backup::MODE_GENERAL, $USER->id);
+$bc->execute_plan();
+$file = $bc->get_results()['backup_destination'];
+$file->extract_to_pathname(get_file_packer('application/vnd.moodle.backup'),
+    $CFG->dataroot . '/temp/backup/test-restore-course');
+$bc->destroy();
+$newcourseid = restore_dbops::create_new_course($course->fullname, $course->shortname . '_2', $course->category);
+$rc = new restore_controller('test-restore-course', $newcourseid, backup::INTERACTIVE_NO,
+    backup::MODE_GENERAL, $USER->id, backup::TARGET_NEW_COURSE);
+$this->assertTrue($rc->execute_precheck());
+$rc->execute_plan();
+$rc->destroy();
+```
+
+Then assert row counts, remapped `userid`s, files in the new context, and decoded links. For date fields, extend `restore_date_testcase` (`lib/phpunit/classes/restore_date_testcase.php`) and use `assertFieldsRolledForward()`.
+
+## Moodle version notes
+
+- **4.5 LTS → 5.3 LTS**: the plugin-side API (task/step classes, `backup_nested_element`, `restore_path_element`, mappings, decode rules) is unchanged. Code written for 4.5 works through 5.3.
+- **5.0**: question restore hashes question data to detect duplicates (MDL-83080). Qtypes with their own id columns must implement `restore_qtype_<name>_plugin::define_excluded_identity_hash_fields()`; qtypes adding extra backup data may need `convert_backup_to_questiondata()`.
+- **5.1**: backups only include questions actually used or owned by the backed-up activities; activities with question *set* references must also call `annotate_set_reference_bank_entries()`.
+- **5.1+ `/public` layout**: core backup code moved to `public/backup/...` and core modules to `public/mod/...`. Plugin-side paths are unchanged: files stay in `<plugin>/backup/moodle2/`, class names are the same, and `require_once($CFG->dirroot . '/mod/foobar/...')` keeps working.
+
+## Common Mistakes
+
+| Mistake | Fix |
+|---------|-----|
+| `FEATURE_BACKUP_MOODLE2` missing from `<mod>_supports()` | Return `true` — otherwise no backup and no duplicate |
+| User data backed up regardless of `userinfo` | Wrap `set_source_table()` for user tables in `if ($userinfo)` and only register those restore paths when set |
+| Missing `annotate_ids('user', ...)` | Users not included → `get_mappingid('user', ...)` returns false on restore |
+| Forgot `annotate_files()` for a file area | Files silently dropped; annotate every area, itemid element or `null` |
+| `add_related_files()` without `set_mapping(..., true)` | Pass `$restorefiles = true` for the mapping named as itemid source |
+| Inserting old ids (parent FK, userid, optionid) | Always `get_new_parentid()` / `get_mappingid()` before insert |
+| No `apply_activity_instance()` in root `process_*` | Course module points at nothing; restore fails |
+| `encode_content_links()` placeholder without decode rule | Links stay as `$@FOOBARVIEWBYID*12@$` — add matching `restore_decode_rule` |
+| Text field missing from `define_decode_contents()` | Links in that field never decoded |
+| Dates not shifted | Use `apply_date_offset()` on every timestamp that should roll forward |
+| Path in `restore_path_element` doesn't match XML tree | Mirror nested element names exactly: `/activity/foobar/entries/entry` |
+
+## References
+
+- Backup API: https://moodledev.io/docs/apis/subsystems/backup
+- Restore API: https://moodledev.io/docs/apis/subsystems/backup/restore
+- Activity modules (FEATURE_ flags): https://moodledev.io/docs/apis/plugintypes/mod
+- PHPUnit in Moodle: https://moodledev.io/general/development/tools/phpunit
+- Reference implementations: `mod/choice`, `mod/forum` (`backup/moodle2/`), `blocks/html`, `question/type/truefalse`, `course/format/weeks`
+
+
+---
+
 ### moodle-behat-testing
 
 > Use when writing or running Behat acceptance tests for Moodle plugins. Covers feature files, custom step definitions, tags, data generators in Background, JavaScript scenarios, and Selenium/Chromedriver setup.
@@ -768,6 +1400,652 @@ And I should see "this will fail"     # forces a wait you can attach to
 - Writing tests: https://moodledev.io/general/development/tools/behat/writing
 - Step reference: https://moodledev.io/general/development/tools/behat/writing#step-definitions
 - Data generators: https://moodledev.io/docs/apis/subsystems/testing/generators#behat
+
+
+---
+
+### moodle-events-logging
+
+> Use when defining, triggering, observing or testing Moodle events (Events API 2) — classes/event/, \core\event\base, init() crud/edulevel/objecttable, course_module_viewed, add_record_snapshot, trigger(), db/events.php observers, logstore_standard, get_log_manager/sql_reader, redirectEvents() sinks, and log privacy.
+
+# Moodle Events & Logging
+
+## Overview
+
+Events API 2 records *facts that already happened*. An event is a class under `<component>\event\` extending `\core\event\base`. Code calls `::create()` then `->trigger()`; the event manager dispatches to observers registered in `db/events.php`, and the log manager writes it to every enabled logstore (`logstore_standard` by default). The same objects power reports (logs, live logs, participation), completion, analytics, and Event monitor rules.
+
+## When to Use
+
+- Recording a user action for logs/reports (view, create, update, delete)
+- Adding the mandatory `course_module_viewed` / `course_module_instance_list_viewed` events to an activity module
+- Reacting to core or third-party actions (user enrolled, course deleted, grade updated)
+- Querying historic log data from a report or task
+- Writing PHPUnit tests that assert an event was triggered
+
+**Skip when:** you need to *change* behaviour or output before something happens — use the Hooks API (`moodle-hooks-api`). Events are notifications after the fact; observers cannot alter the action or return values.
+
+## File layout
+
+```
+<plugin>/
+  classes/event/item_created.php     # <target>_<past-tense action>
+  classes/observer.php               # observer callbacks
+  db/events.php                      # observer registration
+  lang/en/<component>.php            # $string['eventitemcreated']
+```
+
+Class name must be `<component>\event\<target>_<action>`: the constructor throws `coding_exception` otherwise. `eventname`, `component`, `target` and `action` are derived from the class name — never set them.
+
+## Defining an event
+
+```php
+<?php
+namespace local_example\event;
+
+/**
+ * Item created.
+ *
+ * @property-read array $other {
+ *      - int listid: id of the parent list.
+ * }
+ */
+class item_created extends \core\event\base {
+
+    protected function init() {
+        $this->data['crud'] = 'c';                      // c, r, u, d
+        $this->data['edulevel'] = self::LEVEL_PARTICIPATING; // or LEVEL_TEACHING, LEVEL_OTHER
+        $this->data['objecttable'] = 'local_example_items';  // required if objectid is set
+    }
+
+    public static function get_name() {
+        return get_string('eventitemcreated', 'local_example');
+    }
+
+    public function get_description() {
+        // Non-localised, English only. Must not use $this->context (see testing).
+        return "The user with id '$this->userid' created the item with id '$this->objectid' " .
+            "in the list with id '{$this->other['listid']}'.";
+    }
+
+    public function get_url() {
+        return new \moodle_url('/local/example/view.php', ['id' => $this->objectid]);
+    }
+
+    protected function validate_data() {
+        parent::validate_data();
+        if (!isset($this->other['listid'])) {
+            throw new \coding_exception('The \'listid\' value must be set in other.');
+        }
+        if ($this->contextlevel != CONTEXT_COURSE) {
+            throw new \coding_exception('Context level must be CONTEXT_COURSE.');
+        }
+    }
+
+    public static function get_objectid_mapping() {
+        return ['db' => 'local_example_items', 'restore' => 'local_example_item'];
+    }
+
+    public static function get_other_mapping() {
+        return ['listid' => ['db' => 'local_example_lists', 'restore' => 'local_example_list']];
+    }
+}
+```
+
+Rules:
+
+- `crud` and `edulevel` are mandatory; `trigger()` throws without them. `edulevel` is a single `LEVEL_*` constant, never a bitmask.
+- `LEVEL_TEACHING` = teacher actions affecting learning; `LEVEL_PARTICIPATING` = student learning actions; `LEVEL_OTHER` = everything else (admin, config, views of lists). Participation reports filter on this.
+- `other` must be JSON-encodable scalars/arrays — no objects. Document keys in the `@property-read` docblock.
+- Do not override `get_name()` without a lang string; the default is an untranslated class-name fallback.
+- `get_objectid_mapping()` / `get_other_mapping()` let course log restore remap ids. Unmappable ids: return `\core\event\base::NOT_MAPPED`. Nothing to map in `other`: `return false;`. Missing methods trigger developer debugging during restore.
+
+Lang strings (`lang/en/local_example.php`), convention `event<classname without underscores>`:
+
+```php
+$string['eventitemcreated'] = 'Item created';
+```
+
+## Standard activity events
+
+Every `mod_*` must provide two events extending core abstracts:
+
+```php
+namespace mod_example\event;
+
+class course_module_viewed extends \core\event\course_module_viewed {
+    protected function init() {
+        $this->data['crud'] = 'r';
+        $this->data['edulevel'] = self::LEVEL_PARTICIPATING;
+        $this->data['objecttable'] = 'example';           // module instance table
+    }
+
+    public static function get_objectid_mapping() {
+        return ['db' => 'example', 'restore' => 'example'];
+    }
+}
+
+class course_module_instance_list_viewed extends \core\event\course_module_instance_list_viewed {
+    // Nothing to add: parent sets crud 'r', LEVEL_OTHER, requires CONTEXT_COURSE.
+}
+```
+
+Parent `course_module_viewed` already provides `get_name()`, `get_description()`, `get_url()` (`/mod/<objecttable>/view.php`) and validates `objectid` + `CONTEXT_MODULE`. Each class goes in its own file.
+
+## Triggering
+
+```php
+// view.php
+$event = \mod_example\event\course_module_viewed::create([
+    'objectid' => $example->id,
+    'context'  => $modulecontext,
+]);
+$event->add_record_snapshot('course', $course);
+$event->add_record_snapshot('example', $example);
+$event->trigger();
+
+// index.php
+$event = \mod_example\event\course_module_instance_list_viewed::create([
+    'context' => context_course::instance($course->id),
+]);
+$event->add_record_snapshot('course', $course);
+$event->trigger();
+```
+
+`create()` keys: `context` (or `contextid`; required unless fixed in `init()`), `objectid`, `relateduserid`, `other`, `userid` (defaults to `$USER->id`), `courseid` (derived from context — leave it), `anonymous`. Setting `crud`/`edulevel`/`objecttable` here is ignored with a debugging notice.
+
+- Trigger **after** the DB write succeeds, never before.
+- `add_record_snapshot($table, $record)` caches full records for observers (`$event->get_record_snapshot()`). Mandatory for deleted records — observers cannot fetch them afterwards. Must be called before `trigger()`; record must contain all table columns.
+- An event instance triggers once; a second `trigger()` throws.
+
+## Observers
+
+`db/events.php` (bump `version.php` and purge caches after edits — observers are cached):
+
+```php
+<?php
+defined('MOODLE_INTERNAL') || die();
+
+$observers = [
+    [
+        'eventname' => '\core\event\course_deleted',
+        'callback'  => '\local_example\observer::course_deleted',
+    ],
+    [
+        'eventname' => '\mod_forum\event\discussion_created',
+        'callback'  => '\local_example\observer::discussion_created',
+        'internal'  => false,   // run after the DB transaction commits
+        'priority'  => 200,     // higher runs first; default 0
+    ],
+];
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `eventname` | — | FQCN with leading `\`. A parent class (e.g. `\core\event\course_module_viewed`) matches all subclasses; `'*'` matches every event. |
+| `callback` | — | Static callable receiving the event |
+| `internal` | `true` | `true`: run immediately, even inside a transaction. `false`: buffered until the outermost transaction commits; dropped on rollback |
+| `priority` | `0` | Higher runs earlier |
+| `includefile` | none | Legacy; prefer autoloaded classes |
+
+`classes/observer.php`:
+
+```php
+namespace local_example;
+
+class observer {
+    public static function course_deleted(\core\event\course_deleted $event): void {
+        global $DB;
+        $DB->delete_records('local_example_items', ['courseid' => $event->objectid]);
+    }
+
+    public static function discussion_created(\mod_forum\event\discussion_created $event): void {
+        $task = new \local_example\task\notify_discussion();
+        $task->set_custom_data(['discussionid' => $event->objectid, 'contextid' => $event->contextid]);
+        $task->set_userid($event->userid);
+        \core\task\manager::queue_adhoc_task($task, true);
+    }
+}
+```
+
+Observer rules:
+
+- **Be fast.** Observers run inline in the user's request. Queue an ad-hoc task for email, HTTP calls, recalculation or anything looping over users.
+- Use `internal => false` when the observer touches external systems, so rolled-back data is never acted on.
+- Read data from the event (`objectid`, `relateduserid`, `other`, `get_record_snapshot()`), not from globals like `$USER` or `$PAGE` — events can be triggered from CLI, cron and web services.
+- Exceptions thrown by observers are caught by the manager and reported only via `debugging()` — failures are silent in production. Handle errors yourself.
+
+## Reading logs
+
+```php
+$manager = get_log_manager();
+$readers = $manager->get_readers('\core\log\sql_reader');
+$reader = reset($readers);                    // keyed by plugin, e.g. 'logstore_standard'
+if (!$reader) {
+    return [];                                // no enabled reader — always handle
+}
+$select = 'courseid = :courseid AND eventname = :eventname AND timecreated > :since';
+$params = [
+    'courseid'  => $course->id,
+    'eventname' => '\mod_example\event\course_module_viewed',  // stored with leading \
+    'since'     => time() - DAYSECS,
+];
+$count  = $reader->get_events_select_count($select, $params);
+$events = $reader->get_events_select($select, $params, 'timecreated DESC', 0, 50);
+```
+
+- `get_events_select_iterator()` returns a Traversable wrapping a recordset — close it / iterate fully for large result sets.
+- Returned objects are restored events: `get_record_snapshot()` and `trigger()` throw on them; `get_context()` returns false if the context was deleted.
+- Need raw SQL joins? Check `$reader instanceof \core\log\sql_internal_table_reader` and use `$reader->get_internal_log_table_name()` (`logstore_standard_log`). Never hardcode the table.
+- `logstore_standard` skips events from guests and not-logged-in users unless `logstore_standard/logguests` is on; `loglifetime` purges old rows; `buffersize` batches inserts.
+
+## Privacy
+
+- Logged events contain `userid`, `relateduserid`, IP and `other` — all personal data. Logstores (`logstore_standard`, `logstore_database`) export/delete it through their own privacy providers (`\tool_log\local\privacy\logstore_provider`), so your plugin does not re-export log rows.
+- Keep `other` minimal: ids, not names, emails or free text. Anything in `other` lands in the log forever (until `loglifetime`).
+- Set `'anonymous' => 1` in `create()` for actions that must not be attributable in reports (e.g. anonymous feedback submission).
+- Data your *observer* stores in its own tables must be declared in your plugin's privacy provider (see `moodle-privacy-gdpr`).
+
+## Testing
+
+```php
+namespace local_example;
+
+/**
+ * @covers \local_example\event\item_created
+ */
+final class events_test extends \advanced_testcase {
+
+    public function test_item_created(): void {
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $context = \context_course::instance($course->id);
+
+        $sink = $this->redirectEvents();
+        \local_example\api::create_item($course->id, 'Foo');   // code under test
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(1, $events);
+        $event = reset($events);
+        $this->assertInstanceOf(\local_example\event\item_created::class, $event);
+        $this->assertEquals($context, $event->get_context());
+        $this->assertEquals('c', $event->crud);
+        $this->assertNotEmpty($event->get_name());
+        $this->assertEventContextNotUsed($event);
+        $this->assertDebuggingNotCalled();
+    }
+}
+```
+
+- While a sink is open, events are captured and **observers do not run**. To test an observer, trigger the event without a sink (or after `$sink->close()`) and assert its side effects.
+- Sink API: `get_events()`, `count()`, `clear()`, `close()`. Filter by class when the action fires several events.
+- `assertEventContextNotUsed()` verifies `get_url()`/`get_description()` work on restored events without a context.
+- Observer heavy work queued as ad-hoc task: assert with `\core\task\manager::get_adhoc_tasks(task\notify_discussion::class)`, then run it via `$this->runAdhocTasks()`.
+
+## Moodle version notes
+
+| Moodle | Change |
+|---|---|
+| 4.5 LTS → 5.3 LTS | `\core\event\base`, `db/events.php`, sinks and `sql_reader` unchanged — events written for 4.5 work on 5.3 |
+| 5.0 | Deprecated `\core\event\course_module_instances_list_viewed` (plural) removed (MDL-84593) |
+| 5.1 | Core moved under `public/` (`public/lib/classes/event/base.php`). `mod_book/folder/imscp/page/resource/url` `course_module_instance_list_viewed` deprecated → `\core\event\course_resources_list_viewed` (MDL-84632). `core_badges_observer` → `\core_badges\event\observer` |
+| 5.2 | `\core\event\content_viewed` removed (MDL-87427). `report_eventlist_list_generator::get_core_events_list()` / `get_non_core_event_list()` removed (MDL-87425) |
+| 5.3 | `\mod_assign\event\marker_updated` no longer triggered — observe `marker_added` / `marker_removed` |
+
+Override `public static function is_deprecated()` to return `true` when retiring an event; it is hidden from UI such as Event monitor. Check `UPGRADING.md` of each component you observe before an upgrade.
+
+## Common Mistakes
+
+| Mistake | Fix |
+|---|---|
+| Event class outside `<component>\event\` or without `_` in name | `classes/event/<target>_<action>.php` |
+| Missing `crud`/`edulevel` in `init()` | Set both; `trigger()` throws otherwise |
+| `objectid` set without `objecttable` | Set `objecttable` in `init()` |
+| Passing `crud`/`edulevel`/`courseid` to `create()` | Set static data in `init()`; let `courseid` derive from context |
+| Objects or huge payloads in `other` | Ids and scalars only; must JSON-encode |
+| Triggering before the DB write / before transaction commit logic | Trigger after the record exists |
+| Deleted-record event without `add_record_snapshot()` | Snapshot the record before deletion, before `trigger()` |
+| `get_description()` / `get_url()` using `$this->context` or `get_string()` | Use event properties only; English description |
+| Emails / HTTP calls inside an observer | Queue an ad-hoc task |
+| External side effects with `internal => true` | `internal => false` so rollbacks don't leak |
+| Using `$USER`/`$PAGE` in observer | Use `$event->userid`, `$event->get_context()` |
+| Hardcoding `logstore_standard_log` | `get_log_manager()->get_readers('\core\log\sql_reader')` |
+| Using an event to modify core behaviour | Use a hook (`moodle-hooks-api`) |
+| Missing `get_objectid_mapping()` / `get_other_mapping()` | Implement both, or return `NOT_MAPPED` / `false` |
+| Observer test with sink open | Close the sink; sinks suppress observers |
+
+## References
+
+- Events API (legacy wiki): https://docs.moodle.org/dev/Events_API
+- Logstore plugins: https://moodledev.io/docs/5.3/apis/plugintypes/logstore
+- Base class: https://github.com/moodle/moodle/blob/v5.3.0/public/lib/classes/event/base.php
+- Event manager: https://github.com/moodle/moodle/blob/v5.3.0/public/lib/classes/event/manager.php
+- Log reader interface: https://github.com/moodle/moodle/blob/v5.3.0/public/lib/classes/log/sql_reader.php
+- Site admin > Reports > Events list (`report_eventlist`) — browse all events and observers
+- Related skills: `moodle-hooks-api`, `moodle-privacy-gdpr`, `moodle-phpunit-testing`
+
+
+---
+
+### moodle-forms
+
+> Use when building or debugging Moodle forms — moodleform subclasses, definition()/validation(), set_data/get_data/is_cancelled, setType PARAM_ cleaning, addRule, editor/filemanager with file_prepare_standard_editor, autocomplete, date selectors, repeat_elements, hideIf/disabledIf, dynamic_form with core_form/modalform or core_form/dynamicform, mod_form.php (moodleform_mod), and testing forms with mock_submit or Behat.
+
+# Moodle Forms
+
+## Overview
+
+All Moodle forms extend `moodleform` (`lib/formslib.php`, a wrapper over PEAR HTML_QuickForm). You declare elements in `definition()`, validate in `validation()`, and drive the page with `is_cancelled()` → `get_data()` → `display()`. `moodleform` adds and checks `sesskey` automatically. It cleans every submitted value with the `PARAM_*` type you give in `setType()`. `\core_form\dynamic_form` lets the same form load and submit over AJAX, in a modal or inline.
+
+## When to Use
+
+- Adding a settings/edit page to a plugin (`classes/form/*.php`)
+- Rich text (`editor`) or attachments (`filemanager`) stored via the File API
+- Modal or inline AJAX forms without a page reload
+- Activity add/update form (`mod/<modname>/mod_form.php`)
+- Debugging "Did you remember to call setType()" notices, lost files, or `invalidsesskey`
+
+**Skip when:** writing admin settings (`settings.php` / `admin_setting_*`). Those use the admin settings API, not `moodleform`.
+
+## Basic form
+
+`classes/form/item_form.php`:
+
+```php
+<?php
+namespace local_example\form;
+
+defined('MOODLE_INTERNAL') || die();
+require_once($CFG->libdir . '/formslib.php');
+
+class item_form extends \moodleform {
+    protected function definition(): void {
+        $mform = $this->_form;                          // Note the underscore.
+
+        $mform->addElement('hidden', 'id');
+        $mform->setType('id', PARAM_INT);
+
+        $mform->addElement('text', 'name', get_string('name'), ['size' => 48]);
+        $mform->setType('name', PARAM_TEXT);
+        $mform->addRule('name', null, 'required', null, 'client');
+        $mform->addRule('name', get_string('maximumchars', '', 255), 'maxlength', 255, 'client');
+
+        $mform->addElement('advcheckbox', 'enabled', get_string('enable'));
+        $mform->addElement('select', 'mode', get_string('mode', 'local_example'), ['a' => 'A', 'b' => 'B']);
+        $mform->addElement('text', 'limit', get_string('limit', 'local_example'));
+        $mform->setType('limit', PARAM_INT);
+        $mform->hideIf('limit', 'mode', 'neq', 'b');      // Shown only when mode == 'b'.
+        $mform->disabledIf('mode', 'enabled');            // Default condition: 'notchecked'.
+
+        // 'date_selector' takes the same options (startyear, stopyear, timezone, step, optional).
+        $mform->addElement('date_time_selector', 'timedue', get_string('duedate', 'local_example'), ['optional' => true]);
+
+        $mform->addElement('autocomplete', 'tags', get_string('tags'), $this->_customdata['tagoptions'],
+            ['multiple' => true, 'tags' => true, 'noselectionstring' => get_string('none')]);
+
+        $this->add_action_buttons();                      // On $this, NOT on $mform.
+    }
+
+    public function validation($data, $files): array {
+        $errors = parent::validation($data, $files);
+        if (!empty($data['timedue']) && $data['timedue'] < time()) {
+            $errors['timedue'] = get_string('errorpastdate', 'local_example');
+        }
+        return $errors;                                   // Keyed by element name.
+    }
+}
+```
+
+Constructor: `($action = null, $customdata = null, $method = 'post', $target = '', $attributes = null, $editable = true, $ajaxformdata = null)`. Read `$customdata` as `$this->_customdata`.
+
+## Page controller
+
+```php
+require_login($course);
+$context = context_course::instance($course->id);
+require_capability('local/example:manage', $context);   // moodleform does NOT check capabilities.
+
+$form = new \local_example\form\item_form($PAGE->url, ['context' => $context, 'tagoptions' => $opts]);
+
+if ($form->is_cancelled()) {                              // Call before get_data().
+    redirect($returnurl);
+} else if ($data = $form->get_data()) {                   // Submitted, sesskey OK, validated, cleaned.
+    \local_example\api::save_item($data);
+    redirect($returnurl, get_string('changessaved'));
+}
+
+$form->set_data($existingrecord);                         // Defaults for first display.
+echo $OUTPUT->header();
+$form->display();                                         // or $html = $form->render();
+echo $OUTPUT->footer();
+```
+
+Also: `is_submitted()`, `is_validated()`, `get_submitted_data()` (unvalidated), `no_submit_button_pressed()`, `definition_after_data()` (override to adjust elements after data is loaded), `add_sticky_action_buttons()` (4.3+).
+
+## Types, rules, dependencies
+
+- `text`, `hidden`, `url` without `setType()` trigger "Did you remember to call setType()" and fall back to `PARAM_RAW`. Set types on `textarea`/`editor`/tag autocompletes too. `setTypes([...])` for bulk.
+- `addRule($element, $message, $type, $format = null, $validation = 'server')`. Rule types: `required`, `maxlength`, `minlength`, `rangelength`, `email`, `regex`, `lettersonly`, `alphanumeric`, `numeric`, `nopunctuation`, `nonzero`, `positiveint`, `callback`, `compare`. `null` message → default `err_<type>` string from `form`.
+- `'client'` rules also run server-side. Client validation is a UX nicety, never the security boundary.
+- `hideIf($el, $dependenton, $condition = 'notchecked', $value = '1')` and `disabledIf(...)` conditions: `checked`, `notchecked`, `noitemselected`, `eq`, `neq`, `in`. For `in`, or a multi-select, pass `$value` as an array or a `'a|b'` string. Both are client-side only; a crafted request can still post any value, so re-check in `validation()` if it matters.
+- Disabled fields are not posted; `get_data()` falls back to the `set_data()`/`setDefault()` value. Use `advcheckbox` (always posts 0/1), not `checkbox`, when an unticked value must be present.
+
+## Editor and filemanager (File API)
+
+Naming: DB field `description` → element `description_editor`; `attachments` → `attachments_filemanager`.
+```php
+// definition()
+$editoropts = ['maxfiles' => EDITOR_UNLIMITED_FILES, 'maxbytes' => $CFG->maxbytes,
+    'trusttext' => false, 'context' => $context, 'subdirs' => false];
+$fileopts = ['maxfiles' => 5, 'maxbytes' => $CFG->maxbytes, 'subdirs' => 0, 'accepted_types' => ['.pdf', 'image']];
+$mform->addElement('editor', 'description_editor', get_string('description'), null, $editoropts);
+$mform->setType('description_editor', PARAM_RAW);
+$mform->addElement('filemanager', 'attachments_filemanager', get_string('attachments', 'local_example'),
+    null, $fileopts);
+
+// Before display: copy stored files into draft areas.
+// $record needs ->description and ->descriptionformat. For a new record use $itemid = null.
+$record = file_prepare_standard_editor($record, 'description', $editoropts, $context,
+    'local_example', 'description', $record->id ?? null);
+$record = file_prepare_standard_filemanager($record, 'attachments', $fileopts, $context,
+    'local_example', 'attachments', $record->id ?? null);
+$form->set_data($record);
+
+// After get_data(): the item must exist first, so insert, then save files, then update.
+if (empty($data->id)) {
+    $data->description = '';
+    $data->descriptionformat = FORMAT_HTML;
+    $data->id = $DB->insert_record('local_example_items', $data);
+}
+$data = file_postupdate_standard_editor($data, 'description', $editoropts, $context,
+    'local_example', 'description', $data->id);       // Sets description, descriptionformat, descriptiontrust.
+$data = file_postupdate_standard_filemanager($data, 'attachments', $fileopts, $context,
+    'local_example', 'attachments', $data->id);
+$DB->update_record('local_example_items', $data);
+```
+Serve the files via `<plugin>_pluginfile()` in `lib.php`. When displaying, run `file_rewrite_pluginfile_urls()` before `format_text()`.
+
+## repeat_elements
+
+```php
+$repeatarray = [
+    $mform->createElement('text', 'option', get_string('optionno', 'local_example')),  // '{no}' in label → index+1.
+];
+$repeatoptions = ['option' => ['type' => PARAM_TEXT, 'helpbutton' => ['option', 'local_example']]];
+$count = $this->_customdata['optioncount'] ?? 3;
+$this->repeat_elements($repeatarray, $count, $repeatoptions, 'option_repeats', 'option_add_fields',
+    3, get_string('addmoreoptions', 'local_example'), true);
+```
+
+Submitted values arrive as arrays: `$data->option[0]`, `$data->option[1]`, and so on. Option keys are `default`, `type`, `helpbutton`, `disabledif`, `hideif`, `rule`, `expanded`, `advanced`.
+
+## Dynamic (AJAX / modal) forms
+
+`classes/form/item_modal.php` (constructor is `final`; data comes from JS `args`):
+
+```php
+<?php
+namespace local_example\form;
+
+class item_modal extends \core_form\dynamic_form {
+    protected function definition(): void {
+        $mform = $this->_form;
+        $mform->addElement('hidden', 'id');
+        $mform->setType('id', PARAM_INT);
+        $mform->addElement('text', 'name', get_string('name'));
+        $mform->setType('name', PARAM_TEXT);
+        $mform->addRule('name', null, 'required', null, 'client');
+    }
+
+    protected function get_context_for_dynamic_submission(): \context {
+        $item = \local_example\api::get_item($this->optional_param('id', 0, PARAM_INT));
+        return \context_course::instance($item->courseid);
+    }
+
+    protected function check_access_for_dynamic_submission(): void {
+        require_capability('local/example:manage', $this->get_context_for_dynamic_submission());
+    }
+
+    public function set_data_for_dynamic_submission(): void {
+        $this->set_data(\local_example\api::get_item($this->optional_param('id', 0, PARAM_INT)));
+    }
+
+    public function process_dynamic_submission() {
+        $data = $this->get_data();
+        \local_example\api::update_item($data);
+        return ['id' => $data->id, 'name' => $data->name];   // JSON-encoded, sent to JS as e.detail.
+    }
+
+    protected function get_page_url_for_dynamic_submission(): \moodle_url {
+        return new \moodle_url('/local/example/view.php', ['id' => $this->optional_param('id', 0, PARAM_INT)]);
+    }
+}
+```
+
+The `core_form_dynamic_form` web service builds the form with `$isajaxsubmission = true`. Before `definition()` runs, it calls `validate_context()`, then `$PAGE->set_url()`, then `check_access_for_dynamic_submission()`.
+
+```javascript
+import ModalForm from 'core_form/modalform';
+import DynamicForm from 'core_form/dynamicform';
+
+const modal = new ModalForm({
+    formClass: 'local_example\\form\\item_modal',
+    args: {id: 42},
+    modalConfig: {title: 'Edit item'},
+    returnFocus: e.target,
+});
+modal.addEventListener(modal.events.FORM_SUBMITTED, (e) => window.console.log(e.detail));
+modal.show();
+// Inline variant: renders into a container instead of a modal.
+const inline = new DynamicForm(document.querySelector('#item-form'), 'local_example\\form\\item_modal');
+inline.addEventListener(inline.events.FORM_SUBMITTED, (e) => { e.preventDefault(); inline.load({id: 42}); });
+inline.load({id: 42});
+```
+
+Events on both classes: `FORM_SUBMITTED`, `FORM_CANCELLED`, `CLIENT_VALIDATION_ERROR`, `SERVER_VALIDATION_ERROR`, `ERROR`, `SUBMIT_BUTTON_PRESSED`, `NOSUBMIT_BUTTON_PRESSED`, `CANCEL_BUTTON_PRESSED`. `ModalForm` also has `LOADED`.
+
+## Activity form (mod_form.php)
+
+```php
+<?php
+defined('MOODLE_INTERNAL') || die();
+require_once($CFG->dirroot . '/course/moodleform_mod.php');
+
+class mod_example_mod_form extends moodleform_mod {
+    public function definition() {
+        $mform = $this->_form;
+        $mform->addElement('header', 'general', get_string('general', 'form'));
+        $mform->addElement('text', 'name', get_string('name'), ['size' => 48]);
+        $mform->setType('name', PARAM_TEXT);
+        $mform->addRule('name', null, 'required', null, 'client');
+        $this->standard_intro_elements();              // introeditor (+ showdescription).
+        $this->standard_coursemodule_elements();       // Visibility, groups, availability, completion, tags...
+        $this->add_action_buttons();                   // Adds "Save and return" + "Save and display".
+    }
+
+    public function data_preprocessing(&$defaultvalues) {
+        // Array by reference: unpack DB values into form fields (draft areas, serialized options).
+    }
+
+    public function data_postprocessing($data) {
+        // Adjust get_data() output (e.g. unset unchecked completion rules).
+    }
+}
+```
+
+The class name must be `mod_<modname>_mod_form`, in `mod/<modname>/mod_form.php` or `classes/mod_form.php`. Persist in `<modname>_add_instance($data, $mform)` and `<modname>_update_instance()` in `lib.php`. For custom completion rules, override `add_completion_rules()` (return element names) and `completion_rule_enabled($data)`. Use `$this->context`, `$this->current`, `$this->get_course()`.
+
+## Security
+
+- `sesskey` is added as a hidden field and checked by `moodleform` whenever `_qf__<formclass>` is submitted. Do not add your own.
+- A form is not an access check. Call `require_login()` and `require_capability()` on the page, or in `check_access_for_dynamic_submission()` for dynamic forms.
+- Hidden fields such as `id` are user-controlled. Re-load the record and re-check that it belongs to the validated context.
+- `PARAM_RAW` on editor output is fine *only* because you `format_text()` it on output. Never echo it raw.
+
+## Testing
+
+PHPUnit (`mock_submit` sets `$_POST`, the `_qf__` marker, and `sesskey`):
+
+```php
+// Classic form: mock BEFORE constructing.
+item_form::mock_submit(['name' => 'Foo', 'mode' => 'a', 'enabled' => 1]);
+$form = new item_form(null, ['context' => \context_system::instance(), 'tagoptions' => []]);
+$this->assertEquals('Foo', $form->get_data()->name);
+
+// Dynamic form: mirrors what the core_form_dynamic_form web service does.
+$formdata = item_modal::mock_ajax_submit(['id' => $item->id, 'name' => 'New']);
+$form = new item_modal(null, null, 'post', '', [], true, $formdata, true);
+$form->set_data_for_dynamic_submission();
+$this->assertTrue($form->is_validated());
+$result = $form->process_dynamic_submission();
+```
+
+Behat:
+
+```gherkin
+And I set the following fields to these values:
+  | Name | Foo |
+  | Mode | B   |
+And I press "Save changes"
+# Modal form:
+And I click on "Save changes" "button" in the "Edit item" "dialogue"
+```
+
+## Moodle version notes
+
+| Moodle | Change (core_form `UPGRADING.md`) |
+|--------|-----------------------------------|
+| 4.5 LTS | `duration` rejects negative values unless the `allownegative` option is `true` (MDL-82687) |
+| 5.0    | `cohort` element accepts an `includes` option (`self`, `parents`, `all`) (MDL-83641) |
+| 5.1+   | Code moved under `public/`: `public/lib/formslib.php`, `public/lib/form/` |
+| 5.2    | Removed `\core_form\filetypes_util::is_whitelisted()` / `get_not_whitelisted()` (MDL-87426) |
+| 5.3 LTS | `duration` throws an exception if `defaultunit` is not in the `units` option (MDL-89434) |
+
+Core form APIs (`moodleform`, `dynamic_form`, `moodleform_mod`, file helpers) keep the same signatures from 4.5 to 5.3. Check `public/lib/form/UPGRADING.md` before relying on element options.
+
+## Common Mistakes
+
+| Mistake | Fix |
+|---------|-----|
+| Missing `setType()` | Every text/hidden/editor field needs a `PARAM_*` type |
+| `$mform->add_action_buttons()` | It is `$this->add_action_buttons()` (moodleform method) |
+| Calling `get_data()` before `is_cancelled()` | Check cancel first, then redirect |
+| Relying on the form for permissions | `require_capability()` on the page or in `check_access_for_dynamic_submission()` |
+| Editor named `description` | Name it `description_editor`. Use `file_prepare_`/`file_postupdate_standard_editor` |
+| `file_postupdate_*` before the record exists | Insert first to get `$itemid`, save files, then update |
+| Files vanish on edit | Call `file_prepare_standard_*` before `set_data()` |
+| hideIf'd field assumed absent | It is still submitted. Validate server-side |
+| Overriding the `dynamic_form` constructor | It is `final`. Read args via `$this->optional_param()` |
+| PHPUnit `get_data()` returns null | Call `mock_submit()` *before* constructing the form; include required fields |
+
+## References
+
+- Forms API: https://moodledev.io/docs/apis/subsystems/form
+- Form usage / mod_form: https://moodledev.io/docs/apis/subsystems/form/usage
+- Files in forms: https://moodledev.io/docs/apis/subsystems/form/usage/files
+- Modal and AJAX forms: https://docs.moodle.org/dev/Modal_and_AJAX_forms
+- Source: `public/lib/formslib.php`, `public/lib/form/classes/dynamic_form.php`, `public/course/moodleform_mod.php`, `public/lib/form/amd/src/{modalform,dynamicform}.js`
+- Upgrade notes: `public/lib/form/UPGRADING.md`
 
 
 ---
@@ -1893,6 +3171,29 @@ $plugin->supported = [405, 503];          // optional: tested branch range (4.5 
 $plugin->dependencies = ['mod_quiz' => 2024100700];  // optional
 ```
 
+## Detect the target Moodle version first
+
+Before writing code, read the site's core version file — advice differs per branch (`/public` layout, Hooks API, React, route scopes).
+
+```bash
+# 5.1+ moves core under public/; older sites have version.php at the root.
+f=public/version.php; [ -f "$f" ] || f=version.php
+grep -E '^\$(version|branch|release)' "$f"
+# $branch = '503' -> 5.3, '405' -> 4.5. $version -> exact build for $plugin->requires.
+```
+
+Working inside a plugin repo with no Moodle checkout? Use the plugin's own `$plugin->requires` / `$plugin->supported`, or ask.
+
+| `$branch` | Moodle | `requires` floor | Key differences to apply |
+|-----------|--------|------------------|--------------------------|
+| `405` | 4.5 LTS | `2024100700` | Hooks API available; no `/public`; Bootstrap 4 utility classes still common |
+| `500` | 5.0 | `2025041400` | Bootstrap 5 classes (`ms-*`, `data-bs-*`), `core_ai` |
+| `501` | 5.1 | `2025100600` | Core under `public/`; `UPGRADING.md` per component |
+| `502` | 5.2 | `2026042000` | PHP 8.3; React in core; Oracle gone |
+| `503` | 5.3 LTS | `2026100500` | Route `#[scopeset]` required; Classic theme gone; colour modes |
+
+Never use an API newer than the lowest branch in `$plugin->supported`. When the range spans a breaking change, guard with `class_exists()` / `method_exists()` and note it in `UPGRADING.md`.
+
 ## db/install.xml + upgrade.php
 
 - Edit `install.xml` via Moodle XMLDB editor (`Site admin -> Development -> XMLDB editor`) — never hand-edit.
@@ -2368,6 +3669,975 @@ Site admin > Users > Privacy and policies > Plugin privacy registry. Lists every
 - Implementing the API: https://moodledev.io/docs/apis/subsystems/privacy/api
 - Subsystems: https://moodledev.io/docs/apis/subsystems/privacy/api#subsystems
 - Testing: https://moodledev.io/docs/apis/subsystems/privacy/api#testing
+
+
+---
+
+### moodle-react-design-system
+
+> Use when building React/TypeScript UI in Moodle 5.2+ — js/esm/src TSX components, @moodle/lms import map, {{#react}} Mustache helper, react_autoinit, html_writer::react_component, react_component_renderable, @moodlehq/design-system components and --mds-* tokens, FloatingUI, grunt esm/react builds, core/esm! AMD shims, React Profiler, Jest tests, theme overrides/swizzle, Boost colour modes (data-bs-theme).
+
+# Moodle React and the Design System
+
+## Overview
+
+Moodle 5.2+ ships React 19, TypeScript and native ES modules alongside AMD. Source lives in `<component>/js/esm/src/*.{ts,tsx}`, is compiled per file by esbuild (no bundling) into `js/esm/build/`, and is resolved in the browser by a `<script type="importmap">` that maps bare specifiers (`react`, `@moodle/lms/...`, `@moodlehq/design-system`) to the ESM endpoint `r.php/.../esm/{jsrev}/...`. Components mount from a `data-react-component` placeholder, emitted by PHP or the `{{#react}}` Mustache helper, and `react_autoinit` mounts them. Styling comes from the Moodle Design System (MDS) components and `--mds-*` tokens.
+
+For classic AMD work (`amd/src`, `js_call_amd`, `core/modal`) use `moodle-amd-javascript`.
+
+## When to Use
+
+- Writing a new React component for a plugin or a theme
+- Mounting React from PHP, a renderable, or a Mustache template
+- Using MDS components (`Button`, `Badge`, `Dropdown`, `Tooltip`, ...) or tokens
+- Calling web services or strings from ESM (`@moodle/lms/core/ajax`, `core/stringUtils`)
+- Bridging AMD and ESM in either direction
+- Making a plugin work in Boost dark mode
+- Writing Jest tests for TSX, or Behat that waits on React
+
+**Skip when:** you are enhancing existing Mustache markup with a small AMD module. Use `moodle-amd-javascript` for that.
+
+## File layout
+
+```
+public/local/example/
+  js/esm/
+    src/                       # TypeScript/TSX source. Edit this
+      Greeting.tsx
+      services/greetings.ts
+    build/                     # generated by grunt. Never hand-edit
+      Greeting.js              # production
+      Greeting.dev.js(.map)    # served instead when jsrev = -1
+    tests/
+      Greeting.test.tsx        # Jest; must match **/esm/tests/**/*.test.{ts,tsx}
+```
+
+Specifier = `@moodle/lms/<frankenstyle>/<path-without-extension>`:
+- `public/local/example/js/esm/src/Greeting.tsx` → `@moodle/lms/local_example/Greeting`
+- `public/lib/js/esm/src/mount.ts` → `@moodle/lms/core/mount`
+
+## Component contract
+
+A module that gets mounted must **default-export a React function component**. Props are JSON from the server, so keep them minimal (ids, flags) and fetch the rest.
+
+```tsx
+// js/esm/src/Greeting.tsx
+import {use, useState, Suspense} from 'react';
+import {Button, Badge} from '@moodlehq/design-system';
+import {getString} from '@moodle/lms/core/stringUtils';
+import {fetchGreetings} from './services/greetings';
+
+type Props = {
+    courseid: number;
+};
+
+function Label({id}: {id: string}) {
+    return <>{use(getString(id, 'local_example'))}</>;
+}
+
+export default function Greeting({courseid}: Props) {
+    const [count, setCount] = useState<number | null>(null);
+    const load = () => fetchGreetings(courseid).then((r) => setCount(r.count));
+
+    return (
+        <section aria-labelledby="local-example-heading">
+            <h3 id="local-example-heading">
+                <Suspense fallback="…"><Label id="greetings" /></Suspense>
+            </h3>
+            <Button variant="primary" onClick={load} label="Load" />
+            {count !== null && <Badge label={String(count)} variant="info" />}
+        </section>
+    );
+}
+```
+
+`getString()` returns a stable cached promise, so it is safe with `use()`. Core also ships `@moodle/lms/core/String` (default export, a `<String identifier component params>` component with its own `Suspense`). Never hard-code UI text.
+
+Keep web service calls in a service module, not in components:
+
+```ts
+// js/esm/src/services/greetings.ts
+import {fetchOne} from '@moodle/lms/core/ajax';
+
+export const fetchGreetings = (courseid: number) =>
+    fetchOne<{count: number}>({methodname: 'local_example_get_greetings', args: {courseid}});
+```
+
+`fetchMany()` batches calls. The service must be `'ajax' => true` in `db/services.php`.
+
+## Mounting from PHP (5.3+, MDL-89296)
+
+Do not build the `data-react-*` div by hand. Use one of:
+
+```php
+use core\output\html_writer;
+
+// 1. Direct placeholder. FULL specifier. Pass props raw; the method json_encodes them.
+echo html_writer::react_component('@moodle/lms/local_example/Greeting', ['courseid' => $course->id]);
+
+// 2. From any renderer. SHORT name: '@moodle/lms/' is prepended for you.
+echo $OUTPUT->render_react_component('local_example/Greeting', (object) ['courseid' => $course->id]);
+```
+
+Or make a renderable React-aware. `renderer_base::render()` uses a `render_<name>()` method first, then `react_component_renderable`, then `named_templatable`:
+
+```php
+namespace local_example\output;
+
+use core\output\renderable;
+use core\output\renderer_base;
+use core\output\react_component_renderable;
+
+final class greeting implements renderable, react_component_renderable {
+    public function __construct(private readonly int $courseid) {
+    }
+
+    #[\Override]
+    public function get_react_component_name(): string {
+        return 'local_example/Greeting'; // No '@moodle/lms/' prefix.
+    }
+
+    #[\Override]
+    public function get_react_component_props(renderer_base $renderer): \stdClass {
+        return (object) ['courseid' => $this->courseid];
+    }
+}
+
+// Caller.
+echo $OUTPUT->render(new \local_example\output\greeting($course->id));
+```
+
+## Mounting from Mustache (5.2+)
+
+```mustache
+{{#react}}
+{
+    "component": "@moodle/lms/local_example/Greeting",
+    "props": {"courseid": {{courseid}}, "title": "{{#str}}pluginname, local_example{{/str}}"},
+    "id": "local-example-greeting",
+    "class": "local-example-greeting"
+}
+<p>{{#str}}loading, core{{/str}}</p>
+{{/react}}
+```
+
+Mustache is rendered first, then the JSON is parsed. Trailing commas are stripped. Invalid JSON falls back to the fallback HTML and reports via `debugging()` at `DEBUG_DEVELOPER`. Extra keys become HTML attributes. `react_autoinit` mounts on DOM ready and uses a `MutationObserver`, so AJAX-inserted placeholders mount and removed ones unmount without extra code. Mounted nodes get `data-react-mounted="1"`.
+
+## Mounting from TS
+
+Only for a dynamic container or when you need the unmount handle:
+
+```ts
+import {mountReactApp, unmountReactApp} from '@moodle/lms/core/mount';
+import Greeting from '@moodle/lms/local_example/Greeting';
+
+const unmount = mountReactApp(container, Greeting, {courseid: 5}, {id: 'greeting'});
+// later: unmount(); or unmountReactApp(container);
+```
+
+Never call `createRoot()` on an element that `react_autoinit` already manages.
+
+## Import map and bundles
+
+The import map is built by `core\output\requirements\import_map` (a DI singleton) and served by `core\route\controller\esm_controller`. In 5.3 the built-in specifiers are `@moodle/lms/`, `@moodlehq/design-system`, `react`, `react/`, `react-dom`, `react-dom/`, `@popperjs/`, `@floating-ui/`, `tabbable`, `bootstrap`, `bootstrap/`. Vendor files sit in `lib/bundles/` at the repo root, outside `public/`.
+
+esbuild runs with `bundle: false`. **Any bare import must be in the import map at runtime.** An npm package you `npm install` will not resolve in the browser. To add one in 5.3, listen to `\core\hook\output\before_import_map_config`:
+
+```php
+// db/hooks.php: 'hook' => \core\hook\output\before_import_map_config::class,
+public static function add_imports(\core\hook\output\before_import_map_config $hook): void {
+    // $path is relative to $CFG->root (the dir that contains public/), not $CFG->dirroot.
+    $hook->add_import('my-lib', path: 'public/local/example/js/vendor/my-lib');
+}
+```
+
+FloatingUI (MDL-89232, 5.3) is the positioning engine behind MDS `Tooltip` and `Dropdown`. Prefer those components. If you need it directly, import `@floating-ui/react` (also `/dom`, `/core`, `/react-dom`) instead of Popper.
+
+## AMD ↔ ESM (MDL-88762, 5.3)
+
+`core/config`, `core/pending`, `core/log`, `core/url`, `core/utils`, `core/fetch`, `core/ajax`, `core/localstorage`, `core/sessionstorage` and `core/storagewrapper` are now TypeScript in `public/lib/js/esm/src/`. The AMD IDs still work through the `core/esm!` RequireJS loader plugin (`core/ajax` is a jQuery-Deferred shim over `@moodle/lms/core/ajax`). Existing AMD code needs no change. Prefer ESM-native APIs; add no new AMD patterns to React UI.
+
+```js
+// AMD → ESM: named exports, or ':default' for the default export only.
+import config from 'core/esm!@moodle/lms/core/config:default';
+```
+
+```ts
+// ESM → AMD: for modules that have no ESM port yet.
+import {requireAsync} from '@moodle/lms/core/amd';
+const Notification = await requireAsync<{exception: (e: unknown) => void}>('core/notification');
+```
+
+## Design System and colour modes
+
+- `@moodlehq/design-system` exports `ActivityIcon`, `Avatar`, `Badge`, `Breadcrumb`, `Button`, `Checkbox`, `Choicebox`, `CloseButton`, `Dropdown*`, `FavouriteButton`, `Link`, `NavPill`, `Pagination`, `ProgressBar`, `Radio`, `Switch` and `Tooltip`. Types are in `lib/bundles/design-system/js/index.d.ts`.
+- Use components first, then mode-aware utilities (`bg-body`, `bg-body-secondary`, `text-body`, `text-body-secondary`, `text-body-emphasis`, `border`), then tokens. Avoid `bg-white`, `bg-light`, `text-dark`, `text-white`, inline styles, and hard-coded colours or spacing.
+- Do not restyle MDS component colours. Overrides stop following the mode.
+
+Boost colour modes (5.3, **experimental**, off by default: Boost › Experimental settings › `theme_boost | enablecolourmodes`) write `data-bs-theme="light|dark"` on `<html>`:
+
+```scss
+.local-example-panel {
+    background-color: var(--mds-bg-surface-default); // was #fff
+    color: var(--mds-text-default);
+    border: 1px solid var(--mds-border-default);     // was #ddd
+}
+// A colour that carries meaning: keep the hue, fix both halves.
+[data-bs-theme="dark"] .local-example-warning {
+    background-color: #302310;
+}
+```
+
+Never use `@media (prefers-color-scheme: dark)`, because the user and site choice override the OS. Check both light and dark values before swapping `--bs-*` for `--mds-*`, because the two families are not parallel. Server-side: `theme_boost\colour_mode::is_enabled()` and `get_current_mode()`.
+
+## Accessibility
+
+- Target WCAG 2.2 AA: 4.5:1 text contrast, 3:1 for UI and focus indicators, and colour is never the only signal. Check this in **both** modes.
+- Use semantic elements and MDS components, which ship ARIA roles and keyboard handling. Name every control with lang strings (`aria-label` from `getString`). Keep focus sensible when content changes.
+- Cover pages with `@accessibility` Behat scenarios and run them again with `--colourmode=dark`.
+
+## Testing
+
+Jest (5.3+, MDL-87781) runs on ESM TypeScript only, with ts-jest, jsdom and `@testing-library/react`:
+
+```tsx
+// js/esm/tests/Greeting.test.tsx
+import {act, render, screen} from '@testing-library/react';
+import Greeting from '../src/Greeting';
+
+beforeEach(() => {
+    mockString('greetings', 'local_example', 'Greetings');
+    mockAmdModule('core/notification', {exception: jest.fn()});
+});
+
+it('renders the heading', async () => {
+    await act(async () => {
+        render(<Greeting courseid={2} />);
+    });
+    expect(screen.getByText('Greetings')).toBeInTheDocument();
+});
+```
+
+```bash
+npm test                                          # pretest runs grunt jsconfig
+npm test -- --testPathPatterns=public/local/example
+```
+
+Unmocked strings render as `[identifier, component]`. An unmocked `requireAsync` module throws. Redirect through `@moodle/lms/core/location`'s `redirect()` and assert with `expectRedirect({urlContains})`.
+
+Behat still drives the real UI. `react_autoinit` wraps each mount in `Pending`. Wrap your own async effects so `I wait until the page is ready` holds:
+
+```ts
+import Pending from '@moodle/lms/core/pending';
+const pending = new Pending('local_example/Greeting:load');
+load().finally(() => pending.resolve());
+```
+
+## Build and dev tooling
+
+```bash
+nvm use && npm ci          # from Moodle root
+npx grunt esm              # build all js/esm/src (alias: grunt react); emits .js + .dev.js
+npx grunt esm:watch        # esbuild incremental watch (alias: grunt react:watch)
+npx grunt eslint:react     # lint TS/TSX with --fix
+npx grunt jsconfig         # regenerate tsconfig.aliases.json (gitignored)
+npm run swizzle            # theme override wizard (wrap / eject)
+```
+
+`grunt watch` does **not** watch React. Running `grunt` inside a `js/esm/src` directory triggers the ESM build.
+
+**React Profiler:** turn off *Site administration › Development › Debugging › Cache JavaScript* (`jsrev = -1`). The ESM endpoint then serves `*.dev.js` and the React DOM development/profiling build, and `mountReactApp` wraps trees in `<Profiler>`. Renders over 16 ms log `console.warn` and over 50 ms log `console.error`. Look for `[react_autoinit]` console messages when debugging mounts. Wrap individual components with `withProfiler(Component, 'id')` from `@moodle/lms/core/profiler`.
+
+**Theme overrides:** a theme overrides `@moodle/lms/<component>/<path>` by placing source at `theme/<name>/js/esm/src/overrides/<component>/<path>.tsx`. Inside an override, import the original as `@moodle/lms/theme-original/...` (or `theme-<parent>/...`), never the bare specifier, or the import loops. Parent themes are **not** searched automatically. Each component's safety for overrides is declared in `js/esm/src/swizzle.json` (`safe`/`risky`/`prohibited`). Set it with `./scripts/swizzle.mjs manifest set`.
+
+## Moodle version notes
+
+| Version | What landed |
+|---|---|
+| < 5.2 | No React. Use AMD only (`moodle-amd-javascript`) |
+| 5.2 | React 19, import map, `@moodle/lms/` scope, `{{#react}}` helper, `react_autoinit`, `core/mount`, Profiler, theme overrides. `grunt react`. Bundles in `lib/js/bundles/` |
+| 5.3 LTS | `grunt esm` (`react` is an alias, `esm:dev` deprecated) with `.dev.js` outputs. Bundles moved to `lib/bundles/`. `before_import_map_config` hook. `html_writer::react_component()`, `render_react_component()`, `react_component_renderable` (MDL-89296). FloatingUI (MDL-89232). Core AMD→ESM with `core/esm!` shims (MDL-88762). Jest (MDL-87781). Swizzle CLI. Experimental Boost colour modes |
+
+The 5.3 docs still show some 5.2 paths (`lib/js/bundles`, `grunt react:dev`, `.esbuild/build.mjs`). Check core when the docs and the code disagree.
+
+## Common Mistakes
+
+| Mistake | Fix |
+|---------|-----|
+| Named export only | `react_autoinit` mounts `module.default`. Default-export the component |
+| Hand-writing `data-react-component`/`data-react-props` | Use `html_writer::react_component()` or `react_component_renderable` |
+| `json_encode($props)` before `react_component()` | Pass the raw array/object. The method encodes it |
+| Full specifier in `get_react_component_name()` | Give the short `local_example/Greeting`. Core prepends `@moodle/lms/` |
+| `import x from 'some-npm-lib'` | No bundling. Register it via `before_import_map_config` or drop it |
+| Editing `js/esm/build/` | Edit `js/esm/src/`, run `npx grunt esm` |
+| Relying on `grunt watch` for TSX | Use `grunt esm:watch` |
+| `grunt react:dev` on 5.3 | Not registered in 5.3.0. Use `grunt esm`; dev builds are emitted automatically |
+| Passing whole data objects as props | Pass ids. Fetch in a service module |
+| Literal `#fff` / `text-dark` / `prefers-color-scheme` | Use `--mds-*` tokens or `bg-body`/`text-body`, and scope to `[data-bs-theme="dark"]` |
+| Bare `@moodle/lms/...` import of the overridden component inside an override | Use `@moodle/lms/theme-original/...` |
+| Async effect without `Pending` | Behat flakes. Wrap with `@moodle/lms/core/pending` |
+| Jest test for an AMD module | Jest runs ESM only. Test the ESM layer and use `mockAmdModule()` |
+
+## References
+
+- React overview: https://moodledev.io/docs/5.3/guides/javascript/react
+- Frontend development (props, services, styling): https://moodledev.io/docs/5.3/guides/frontend
+- Build tools: https://moodledev.io/docs/5.3/guides/javascript/react/buildtools
+- Import maps: https://moodledev.io/docs/5.3/guides/javascript/react/importmap
+- Mustache helper and autoinit: https://moodledev.io/docs/5.3/guides/javascript/react/reactautoinit
+- React Profiler: https://moodledev.io/docs/5.3/guides/javascript/react/profiler
+- Jest testing: https://moodledev.io/docs/5.3/guides/javascript/react/testing
+- Theming components / swizzle: https://moodledev.io/docs/5.3/guides/javascript/react/theming
+- Colour modes: https://moodledev.io/docs/5.3/guides/colourmodes
+- TypeScript coding style: https://moodledev.io/general/development/policies/codingstyle/typescript
+- Core reference implementation: `public/blocks/timeline/` (Timeline.tsx, repository.ts, js/esm/tests/)
+- Tracker: MDL-89296, MDL-89232, MDL-88762, MDL-87781
+
+
+---
+
+### moodle-report-builder
+
+> Use when building Moodle Report builder (core_reportbuilder) reports — system reports (system_report, system_report_factory::create), custom report sources (datasource), entities, columns, filters, conditions, joins/table aliases, row actions, can_view() permissions, default columns/conditions, core_reportbuilder_testcase/generator tests, Behat steps, or migrating table_sql/flexible_table to system reports.
+
+# Moodle Report Builder
+
+## Overview
+
+`core_reportbuilder` builds tabular reports from reusable **entities** (a table plus its columns, filters and conditions). Two report types share the base class `\core_reportbuilder\local\report\base`:
+
+- **System report** (`\core_reportbuilder\system_report`) — fixed, code-defined report embedded in your own page. Replaces `table_sql`.
+- **Datasource** (`\core_reportbuilder\datasource`) — a report *source* that admins/users pick in *Reports > Report builder > Custom reports* and configure themselves.
+
+Both get sorting, paging, filters, downloads and AJAX reloads for free.
+
+## When to Use
+
+- Fixed listing in your plugin UI, scoped by page params (course, module), with row actions/bulk checkboxes → **system report**
+- Letting admins design their own reports (custom columns, conditions, schedules, audiences, card view) over your data → **datasource** (auto-discovered)
+- Both → write the **entity** once, reuse it in a system report and a datasource
+- Replacing a `table_sql` / `flexible_table` listing
+
+**Skip when:** output is not tabular, or needs per-row complex forms/inline editing beyond what column callbacks + actions give you.
+
+## File layout
+
+| Class | Path | Namespace |
+|---|---|---|
+| Entity | `classes/reportbuilder/local/entities/item.php` | `local_example\reportbuilder\local\entities` |
+| System report | `classes/reportbuilder/local/systemreports/items.php` | `local_example\reportbuilder\local\systemreports` |
+| Datasource | `classes/reportbuilder/datasource/items.php` | `local_example\reportbuilder\datasource` (**required** — discovered via this namespace) |
+
+Column/filter unique identifiers are `<entityname>:<name>` (e.g. `item:name`). Entity name defaults to the class short name.
+
+## Entity
+
+```php
+<?php
+namespace local_example\reportbuilder\local\entities;
+
+use lang_string;
+use core_reportbuilder\local\entities\base;
+use core_reportbuilder\local\filters\{select, text};
+use core_reportbuilder\local\helpers\format;
+use core_reportbuilder\local\report\{column, filter};
+
+class item extends base {
+    protected function get_default_tables(): array {
+        return ['local_example_item']; // Every table this entity references.
+    }
+
+    protected function get_default_entity_title(): lang_string {
+        return new lang_string('item', 'local_example');
+    }
+
+    protected function get_available_columns(): array {
+        $alias = $this->get_table_alias('local_example_item');
+
+        $columns[] = (new column('name', new lang_string('name'), $this->get_entity_name()))
+            ->set_type(column::TYPE_TEXT)
+            ->add_fields("{$alias}.name")
+            ->set_is_sortable(true)
+            ->add_callback(static fn(?string $name): string => format_string((string) $name));
+
+        $columns[] = (new column('timecreated', new lang_string('timecreated', 'core_reportbuilder'),
+                $this->get_entity_name()))
+            ->set_type(column::TYPE_TIMESTAMP)
+            ->add_fields("{$alias}.timecreated")
+            ->set_is_sortable(true)
+            ->add_callback([format::class, 'userdate']);
+
+        return $columns;
+    }
+
+    protected function get_available_filters(): array {
+        $alias = $this->get_table_alias('local_example_item');
+
+        $filters[] = new filter(text::class, 'name', new lang_string('name'),
+            $this->get_entity_name(), "{$alias}.name");
+
+        $filters[] = (new filter(select::class, 'status', new lang_string('status'),
+            $this->get_entity_name(), "{$alias}.status"))
+            ->set_options_callback(static fn(): array => [
+                0 => get_string('draft', 'local_example'), 1 => get_string('published', 'local_example')]);
+
+        return $filters;
+    }
+    // get_available_conditions() defaults to get_available_filters().
+}
+```
+
+Column callback signature: `function($value, stdClass $row, $additionalarguments, ?string $aggregation): string`. `$value` is the first field; make it nullable for left-joined entities. Types: `TYPE_INTEGER`, `TYPE_TEXT`, `TYPE_TIMESTAMP`, `TYPE_BOOLEAN`, `TYPE_FLOAT`, `TYPE_LONGTEXT` — type drives available aggregations and the `$value` cast.
+
+Filter types (`core_reportbuilder\local\filters\*`): `text`, `number`, `date`, `duration`, `filesize`, `boolean_select`, `select`, `autocomplete`, `category`, `cohort`, `course_selector`, `user`, `tags`. Use `set_options()` / `set_options_callback()` for `select`; `set_limited_operators()` to restrict operators. Formatter helpers (`core_reportbuilder\local\helpers\format`): `userdate`, `format_time`, `boolean_as_text`, `percent`.
+
+## Joins and table aliases
+
+- Aliases are generated per entity instance — **always** read them via `$entity->get_table_alias('table')`; never hardcode `u.` / `c.`.
+- Join an entity to the report with `$entity->add_join("LEFT JOIN {...} {$alias} ON ...")` **before** `add_entity()` — `add_entity()` calls `initialise()`, which bakes the entity's joins into its columns/filters.
+- Chained entities: carry the parent's joins forward: `$user->add_joins($member->get_joins())->add_join(...)`.
+- Same entity twice (e.g. author + modifier user): `(new user())->set_entity_name('modifier')`, else "Duplicate entity name".
+- Table already joined by another entity: `$entity->set_table_join_alias('context', $existingalias)`; the entity's own join builders must check `has_table_join_alias()` and return `''` (see core_cohort `cohort` entity).
+
+## System report
+
+```php
+<?php
+namespace local_example\reportbuilder\local\systemreports;
+
+use lang_string;
+use moodle_url;
+use pix_icon;
+use stdClass;
+use core_reportbuilder\system_report;
+use core_reportbuilder\local\entities\user;
+use core_reportbuilder\local\helpers\database;
+use core_reportbuilder\local\report\action;
+use local_example\reportbuilder\local\entities\item;
+
+class items extends system_report {
+    protected function initialise(): void {
+        $item = new item();
+        $alias = $item->get_table_alias('local_example_item');
+        $this->set_main_table('local_example_item', $alias);
+        $this->add_entity($item);
+
+        $user = new user();
+        $ualias = $user->get_table_alias('user');
+        $this->add_entity($user->add_join("JOIN {user} {$ualias} ON {$ualias}.id = {$alias}.userid"));
+
+        // Fields needed by actions / row classes / checkboxes, independent of visible columns.
+        $this->add_base_fields("{$alias}.id, {$alias}.status");
+
+        $param = database::generate_param_name();
+        $this->add_base_condition_sql("{$alias}.courseid = :{$param}",
+            [$param => $this->get_parameter('courseid', 0, PARAM_INT)]);
+
+        $this->add_columns_from_entities(['item:name', 'user:fullname', 'item:timecreated']);
+        $this->add_filters_from_entities(['item:name', 'item:status']);
+        $this->set_initial_sort_column('item:timecreated', SORT_DESC);
+
+        // ':id' is replaced from the row's base fields.
+        $this->add_action((new action(new moodle_url('/local/example/edit.php', ['id' => ':id']),
+            new pix_icon('t/edit', ''), [], false, new lang_string('edit')))
+            ->add_callback(static fn(stdClass $row): bool => (int) $row->status === 0));
+
+        $this->set_downloadable(true, get_string('items', 'local_example'));
+    }
+
+    protected function can_view(): bool {
+        return has_capability('local/example:viewitems', $this->get_context());
+    }
+    // Optional: get_row_class(stdClass $row): string, row_callback(stdClass $row): void.
+}
+```
+
+```php
+// Page script (e.g. local/example/items.php):
+use core_reportbuilder\system_report_factory;
+use local_example\reportbuilder\local\systemreports\items;
+
+$report = system_report_factory::create(items::class, $context, '', '', 0, ['courseid' => $course->id]);
+echo $OUTPUT->header();
+echo $report->output();
+echo $OUTPUT->footer();
+```
+
+- `can_view()` is re-checked on every AJAX page/sort/filter request — page-level `require_capability()` is not enough. Base it on `$this->get_context()` and `get_parameter()`.
+- Parameters must be simple scalars; read them with `$this->get_parameter($name, $default, PARAM_*)`.
+- Action placeholders (`:id`) in URL params and attributes resolve from row fields — add them via `add_base_fields()`. Callbacks returning `false` hide the action; `add_action_divider()` separates groups.
+- Bulk selection: `set_checkbox_toggleall(fn(stdClass $row): ?array => [$row->id, $label])`; return `null` to omit a row's checkbox.
+- Report-level button: `set_report_action(new \core_reportbuilder\output\report_action(...))` (5.0+). Custom filter UI: `set_filter_form_default(false)`.
+- System reports can also add one-off columns directly: `$this->add_column(new column('x', $title, $item->get_entity_name()))`.
+
+## Datasource (custom report source)
+
+```php
+<?php
+namespace local_example\reportbuilder\datasource;
+
+use core_reportbuilder\datasource;
+use core_reportbuilder\local\entities\user;
+use core_reportbuilder\local\filters\select;
+use local_example\reportbuilder\local\entities\item;
+
+class items extends datasource {
+    public static function get_name(): string { return get_string('items', 'local_example'); }
+
+    protected function initialise(): void {
+        $item = new item();
+        $alias = $item->get_table_alias('local_example_item');
+        $this->set_main_table('local_example_item', $alias);
+        $this->add_entity($item);
+
+        $user = new user();
+        $ualias = $user->get_table_alias('user');
+        $this->add_entity($user->add_join("LEFT JOIN {user} {$ualias} ON {$ualias}.id = {$alias}.userid"));
+
+        $this->add_all_from_entities(); // Expose every column/filter/condition.
+    }
+
+    public function get_default_columns(): array { return ['item:name', 'user:fullname', 'item:timecreated']; }
+
+    public function get_default_filters(): array { return ['item:name', 'item:status']; }
+
+    public function get_default_conditions(): array { return ['item:status']; }
+
+    public function get_default_condition_values(): array {
+        return ['item:status_operator' => select::EQUAL_TO, 'item:status_value' => 1];
+    }
+
+    public function get_default_column_sorting(): array { return ['item:name' => SORT_ASC]; }
+}
+```
+
+- Defaults apply only when the report is created with "Include default setup". Datasources have no `can_view()` — access is via `moodle/reportbuilder:*` capabilities and report audiences.
+- Hide a source conditionally (feature disabled) by overriding `public static function is_available(): bool`.
+- Limit exposure: `add_all_from_entity('user', $columns, $filters, $conditions)` or `add_columns_from_entity('user', include: [...], exclude: [...])` (wildcards like `customfield*`).
+
+## Migrating from table_sql / flexible_table
+
+| `table_sql` | System report |
+|---|---|
+| `set_sql($fields, $from, $where, $params)` | `set_main_table()` + entity `add_join()` + `add_base_condition_sql()` |
+| `define_columns()` / `define_headers()` | `add_column_from_entity()` / `add_column()` with `lang_string` title |
+| `col_<name>($row)` | Column `add_callback()` (or `set_callback()` to replace entity's) |
+| `other_cols()` / actions column | `add_action()` with `:field` placeholders |
+| `sortable(true, 'x', SORT_DESC)` | `set_initial_sort_column('entity:x', SORT_DESC)` |
+| `no_sorting('x')` | `->set_is_sortable(false)` |
+| `is_downloadable()` / `show_download_buttons_at()` | `set_downloadable(true, $filename)` |
+| `get_row_class()` | Same-named `system_report` override |
+| `pagesize()` | `set_default_per_page()` |
+| Custom `moodleform` filter + `$where` | Entity filters + `add_filters_from_entities()` |
+| `require_capability()` on page | Keep it, **and** implement `can_view()` |
+
+Steps: build the entity from the old SELECT columns; move `col_*` bodies to column callbacks; move permission logic into `can_view()`; replace `$table->out()` with `system_report_factory::create(...)->output()`; delete the `table_sql` subclass; update Behat (table markup and filter UI change).
+
+## Testing
+
+```php
+<?php
+namespace local_example\reportbuilder\datasource;
+
+use core_reportbuilder\local\filters\text;
+use core_reportbuilder\tests\core_reportbuilder_testcase;
+
+final class items_test extends core_reportbuilder_testcase {
+    public function test_datasource_filter(): void {
+        $this->resetAfterTest();
+        // ... create local_example_item rows ...
+
+        $generator = $this->getDataGenerator()->get_plugin_generator('core_reportbuilder');
+        $report = $generator->create_report(['name' => 'Items', 'source' => items::class, 'default' => 0]);
+        $generator->create_column(['reportid' => $report->get('id'), 'uniqueidentifier' => 'item:name']);
+        $generator->create_filter(['reportid' => $report->get('id'), 'uniqueidentifier' => 'item:name']);
+
+        $content = $this->get_custom_report_content($report->get('id'), 0,
+            ['item:name_operator' => text::IS_EQUAL_TO, 'item:name_value' => 'Widget']);
+        $this->assertEquals([['Widget']], array_map('array_values', $content));
+    }
+}
+```
+
+Add a `test_stress_datasource()` guarded by `PHPUNIT_LONGTEST` calling `datasource_stress_test_columns()`, `datasource_stress_test_columns_aggregation()` and `datasource_stress_test_conditions($source, 'item:name')` — it creates a report per column/condition and catches broken SQL. Generator (`core_reportbuilder_generator`): `create_report`, `create_column`, `create_filter`, `create_condition`, `create_audience`, `create_schedule`. Filter value keys are `<uniqueidentifier>_operator` / `_value` (date: `_from` / `_to`). System reports: assert row count with `\core_reportbuilder\local\helpers\report::get_report_row_count($reportid, $parameters)` (5.0+), and test `can_view()` by expecting `\core_reportbuilder\exception\report_access_exception` from `system_report_factory::create()`.
+
+## Behat
+
+```gherkin
+Given the following "core_reportbuilder > Reports" exist:
+  | name     | source                                       | default |
+  | My items | local_example\reportbuilder\datasource\items | 0       |
+And the following "core_reportbuilder > Columns" exist:
+  | report   | uniqueidentifier |
+  | My items | item:name        |
+And I am on the "My items" "reportbuilder > View" page logged in as "admin"
+And I click on "Filters" "button"
+And I set the following fields in the "Name" "core_reportbuilder > Filter" to these values:
+  | Name operator | Is equal to |
+  | Name value    | Widget      |
+And I click on "Apply" "button" in the "[data-region='report-filters']" "css_element"
+Then I should see "Widget"
+# On a system report page, open a row's action menu:
+And I press "Edit" action in the "Widget" report row
+```
+
+Generators: `Reports`, `Columns`, `Conditions`, `Filters`, `Audiences`, `Schedules`. Page types: `reportbuilder > Editor`, `reportbuilder > View`. Named selectors: `core_reportbuilder > Filter`, `core_reportbuilder > Condition`, `core_reportbuilder > Audience`.
+
+## Moodle version notes
+
+| Moodle | Change (see `public/reportbuilder/UPGRADING.md`) |
+|---|---|
+| 4.5 LTS | `add_columns_from_entity()` / `add_filters_from_entity()` moved to base (usable in system reports); system report `set_aggregation()`; exceptions moved to `core_reportbuilder\exception\*`; `format::format_time()` |
+| 5.0 | `core_reportbuilder_testcase` → autoloaded `core_reportbuilder\tests\core_reportbuilder_testcase` (`tests/helpers.php` deprecated); `get_default_tables()` abstract (`get_default_table_aliases()` removed); `set_report_action()`, `set_report_info_container()`; column `set_help_icon()`; `report::get_report_row_count()`; custom sort fields must be in the column's fields; `select` filter rejects unknown values, ≤2 options hides operator (Behat impact) |
+| 5.1 | `report_action` accepts `pix_icon`; pluggable schedule types (`<component>\reportbuilder\schedule\<type>`); `column::get_effective_type()` |
+| 5.2 | Base entity `initialise()` auto-loads `get_available_columns/filters/conditions()`; `add_*_from_entity()` accept entity instances; `add_all_from_entities()` honours given order; `user_filter_manager::reset_all()` deprecated → `reset()` |
+| 5.3 LTS | Columns **sortable by default** (`set_is_sortable(false)` to opt out); entity joins auto-prepended to its columns/filters/conditions; `set_main_table()` alias mandatory, new `set_main_table_sql()`; `get_main_table()` deprecated → `get_main_table_sql()`; `add_fields()` accepts array; `column::add_header_attributes()`; `week`/`month`/`year` aggregations |
+
+**Supporting 4.5–5.3 in one codebase:** in 4.5 `initialise()` is abstract on entities — implement it yourself (loop `add_column()`, `add_filter()`, `add_condition()`, `return $this`), call `->add_joins($this->get_joins())` on each column/filter, and keep `set_is_sortable(true)`. All are harmless on 5.3. In tests, `require_once("{$CFG->dirroot}/reportbuilder/tests/helpers.php")` and extend `\core_reportbuilder_testcase` until 4.5 support is dropped.
+
+## Common Mistakes
+
+| Mistake | Fix |
+|---|---|
+| Datasource outside `<component>\reportbuilder\datasource` | Not discovered — move it, purge caches |
+| `add_join()` called after `add_entity()` | Join first — `add_entity()` initialises the entity |
+| Security only in the page script | Implement `can_view()`; AJAX requests bypass the page |
+| Action placeholder `:field` not in `add_base_fields()` | Placeholder unresolved / wrong value |
+| Non-nullable callback `$value` on LEFT JOINed entity | `?string $value` — NULL rows throw TypeError |
+| Unformatted user text in callbacks | `format_string()` / `format_text()` with context |
+| Hardcoded SQL param names (`:courseid`) | `database::generate_param_name()` — collisions across entities |
+| Expecting a 5.3 column to be unsortable by omission | Columns default sortable in 5.3; call `set_is_sortable(false)` |
+
+## References
+
+- Report builder API: https://moodledev.io/docs/apis/core/reportbuilder
+- Upgrade notes: https://github.com/moodle/moodle/blob/main/public/reportbuilder/UPGRADING.md
+- Base classes: `public/reportbuilder/classes/{system_report,datasource,system_report_factory}.php`, `public/reportbuilder/classes/local/{entities/base,report/column,report/filter,report/action}.php`
+- Reference implementation: `public/cohort/classes/reportbuilder/` (entity, datasource, system report) and `public/cohort/tests/reportbuilder/datasource/cohorts_test.php`
+- Test helpers: `public/reportbuilder/tests/classes/core_reportbuilder_testcase.php`, `public/reportbuilder/tests/generator/lib.php`, `public/reportbuilder/tests/behat/behat_reportbuilder.php`
+
+
+---
+
+### moodle-routing-rest-api
+
+> Use when building Moodle Routing Engine routes or the REST API v2 — #[route] attribute, classes/route/api, route\controller, route\shim, /api/rest/v2, r.php, routerconfigured, path_parameter/query_parameter/header_object, payload_response, OpenAPI/Swagger, #[scopeset], #[unscoped_resource], OAuth2 server, personal access tokens, route_testcase, \core\di injection.
+
+# Moodle Routing Engine & REST API
+
+## Overview
+
+Since 4.5 Moodle ships a router built on Slim 4 + FastRoute, entered through `r.php`. Routes are methods carrying the `\core\router\route` attribute, discovered by namespace: the L2 namespace is `route`, the L3 namespace selects the **route group** (prefix + middleware). Method arguments are resolved by name from the request/response, path args, request attributes (mapped params) and the DI container. Every route in `route\api` is described in an auto-generated OpenAPI spec. Since 5.3 API routes are callable with OAuth2 access tokens and personal access tokens, gated by **scopes** plus normal capability checks.
+
+## When to Use
+
+- Exposing a plugin resource as a REST endpoint under `/api/rest/v2/<component>/...`
+- Replacing a legacy `.php` page with a routed controller, keeping old URLs working via a shim
+- Declaring scopes for OAuth2 / personal-access-token clients (5.3+)
+- Testing routes, parameter validation, or scope declarations in PHPUnit
+
+**Skip when:** the caller is the Moodle mobile app, `core/ajax`, or an existing `wstoken` integration — those use classic external functions (`db/services.php`), see `moodle-web-services`.
+
+## Route groups and URLs
+
+| L3 namespace | Group prefix | Middleware highlights | Since |
+|---|---|---|---|
+| `<component>\route\api` | `/api/rest/v2` | CORS, API validation, token/OAuth2 auth, error handling | 4.5 |
+| `<component>\route\controller` | `/` | Moodle authentication, validation | 5.0 |
+| `<component>\route\shim` | legacy path in component dir | validation | 5.0 |
+
+Final path = group prefix + component segment + `#[route]` path. Component segment: plugins use frankenstyle (`local_example`); core subsystems drop `core_` (`core_course` -> `course`). Unknown L3 namespaces are ignored.
+
+- `$CFG->routerconfigured = false` (default): URLs are `https://site/r.php/api/rest/v2/local_example/items`.
+- Web server rewrites unknown paths to `r.php` + `$CFG->routerconfigured = true`: `r.php` can be dropped.
+- OpenAPI spec: `/api/rest/v2/openapi.json`. Swagger UI: `/admin/swagger` (shimmed from `admin/swaggerui.php`; 5.3 sets Swagger `oauth2RedirectUrl` to `/admin/swagger/oauth2-redirect` for "Authorize" with PKCE).
+
+Routes are cached in MUC (`core/routes`): **purge caches** after adding/changing a route or scope class.
+
+## Defining an API route
+
+`local/example/classes/route/api/items.php`:
+
+```php
+<?php
+namespace local_example\route\api;
+
+use core\param;
+use core\router\route;
+use core\router\scope\scopeset;
+use core\router\schema\parameters\path_parameter;
+use core\router\schema\parameters\query_parameter;
+use core\router\schema\response\payload_response;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+class items {
+    // GET /api/rest/v2/local_example/items/{itemid}?full=1
+    #[route(
+        path: '/items/{itemid}',
+        method: ['GET'],
+        title: 'Fetch an item',
+        description: 'Return a single item visible to the current user',
+        pathtypes: [
+            new path_parameter(name: 'itemid', type: param::INT),
+        ],
+        queryparams: [
+            new query_parameter(
+                name: 'full',
+                type: param::BOOL,
+                description: 'Include the full description',
+                default: false,
+            ),
+        ],
+        responses: [
+            new \core\router\schema\response\response(
+                statuscode: 200,
+                description: 'OK',
+                content: [
+                    new \core\router\schema\response\content\json_media_type(
+                        schema: new \core\router\schema\objects\schema_object(content: [
+                            'id' => new \core\router\schema\objects\scalar_type(param::INT),
+                            'name' => new \core\router\schema\objects\scalar_type(param::TEXT),
+                        ]),
+                    ),
+                ],
+            ),
+        ],
+    )]
+    #[scopeset(new \local_example\route\scope\item\read())]
+    public function get_item(
+        ServerRequestInterface $request,
+        ResponseInterface $response,
+        int $itemid,
+    ): payload_response {
+        global $DB;
+
+        $item = $DB->get_record('local_example_items', ['id' => $itemid], '*', MUST_EXIST);
+        $full = $request->getQueryParams()['full']; // validated + defaulted by the router
+        $context = \core\context\course::instance($item->courseid);
+        require_capability('local/example:view', $context);
+
+        return new payload_response(
+            payload: [
+                'id' => (int) $item->id,
+                'name' => format_string($item->name, true, ['context' => $context]),
+            ],
+            request: $request,
+            response: $response,
+        );
+    }
+}
+```
+
+Rules:
+- Methods default to `GET`. A class-level `#[route(path: ...)]` acts as a prefix/defaults for method routes; it cannot handle requests itself.
+- Return a `payload_response` (serialised to JSON and validated against `responses`) or any PSR-7 `ResponseInterface`. Never hand-encode JSON.
+- Other `#[route]` options: `headerparams`, `requestbody` (`\core\router\schema\request_body`, read via `$request->getParsedBody()`), `security`, `deprecated`, `tags`, `cookies` (`false` for stateless endpoints), `requirelogin` (`new \core\router\require_login(...)`).
+
+## Parameters
+
+| Kind | Class | Read it via |
+|---|---|---|
+| Path | `\core\router\schema\parameters\path_parameter` (in `pathtypes`) | method arg with the same name, or `array $args` |
+| Query | `\core\router\schema\parameters\query_parameter` (in `queryparams`) | `$request->getQueryParams()` |
+| Header | `\core\router\schema\parameters\header_object` (in `headerparams`) | `$request->getHeaderLine()` |
+
+- `type:` is a `\core\param` enum case (`param::INT`, `param::ALPHANUM`, `param::SAFEPATH`...). Also `description`, `required`, `default`, `examples`. Query params are optional unless `required: true`.
+- Optional path segments: `'/items[/{itemid}]'` — the method arg must then be nullable (`?int $itemid`). Everything after the first optional segment is optional.
+- **Mapped parameters** load records for you. `new \core\router\parameters\path_course()` accepts `{course}` as id, `idnumber:X` or `name:shortname`, throws not-found, and injects `\stdClass $course` and `$coursecontext`. Also: `path_coursemodule`, `path_section`, `path_user`, `path_component`, `path_themename`, `query_course`, `query_coursemodule`, `query_returnurl`, `header_language`.
+
+## Scopes (5.3+)
+
+Every `#[route]` method in a `route\api` namespace **must** carry one or more `#[scopeset]` or exactly `#[unscoped_resource]`. A core PHPUnit test scans all `route\api` routes and fails otherwise. Scopes only apply to OAuth2 / personal-access-token requests; cookie-session requests skip them.
+
+```php
+use core\router\scope\scopeset;
+use core\router\scope\unscoped_resource;
+use local_example\route\scope\item;
+
+#[scopeset(new item\read(), new item\write())]  // AND: both required
+public function update_item(/* ... */) {}
+
+#[scopeset(new item\read())]                    // repeated attribute = OR
+#[scopeset(new item\read_any())]
+public function list_items(ServerRequestInterface $request /* ... */) {
+    if (\core\router\util::has_scope_granted($request, new item\read_any())) {
+        // Broader behaviour; still check capabilities.
+    }
+}
+
+#[unscoped_resource]                            // deliberate, reviewable "no scope"
+public function status(/* ... */) {}
+```
+
+Define scopes in `classes/route/scope/` — no registration; discovered and cached:
+
+```php
+<?php
+// local/example/classes/route/scope/item/abstract_scope.php
+namespace local_example\route\scope\item;
+
+#[\core\router\scope\identifier_attribute('item')]
+abstract class abstract_scope extends \core\router\scope\abstract_scope {
+}
+
+// local/example/classes/route/scope/item/read.php  => "local_example:item:read"
+
+#[\core\router\scope\identifier_attribute('read')]
+#[\core\router\scope\summary_attribute('item_read_scope_summary', 'local_example')]
+#[\core\router\scope\description_attribute('item_read_scope_desc', 'local_example')]
+class read extends abstract_scope {
+}
+```
+
+- Identifier segments: lowercase letter first, then `[a-z0-9_]`; no `:` and no component (prepended automatically).
+- Every class in the hierarchy needs `identifier_attribute`; concrete leaf classes need `summary_attribute` (missing = `coding_exception`). Add the lang strings.
+- Hierarchy is honoured: a token granted a concrete ancestor scope satisfies routes requiring its descendants.
+- Unknown scope classes (e.g. from a newer Moodle) become `unknown_scope` and never match — fail-safe.
+- Renaming/removing a scope breaks every client granted it. Add new scopes instead.
+
+## Authentication and security
+
+- API group auth order: `Authorization: Bearer <personal access token>` -> OAuth2 access token (`league/oauth2-server`) -> session cookie (if `cookies` is not `false`).
+- Personal access tokens: users manage them at `/user/personalaccesstokens.php`; requires `moodle/api:createtoken` (5.3).
+- OAuth2 server endpoints live under `/oauth2` (`/authorize`, `/token`, `/revoke`, ...); clients are managed by `\core\oauth2\server\client_manager` / admin UI (5.3). A client-credentials token with no user logs in as the **system user** — scope it tightly.
+- Scope failure returns an OAuth2 `access_denied` error with a hint naming missing scopes. Scopes never replace capabilities: always `require_capability()` inside the method.
+- Token requests carry no sesskey. For cookie-session write actions in `route\controller` pages, check `\core\router\util::require_sesskey($request)`.
+- Always `format_string()` / `format_text()` user content with its context before returning it.
+
+## Page controllers and shims (5.0+)
+
+```php
+<?php
+namespace local_example\route\controller;
+
+use core\router\route;
+use Psr\Http\Message\ResponseInterface;
+
+class item_page {
+    use \core\router\route_controller; // optional helpers: redirect(), redirect_to_callable(), page_not_found()
+
+    #[route(path: '/item/{itemid}', pathtypes: [new \core\router\schema\parameters\path_parameter(
+        name: 'itemid', type: \core\param::INT,
+    )])]
+    public function view(ResponseInterface $response, int $itemid): ResponseInterface {
+        global $OUTPUT, $PAGE;
+        $PAGE->set_url(\core\router\util::get_path_for_callable(__METHOD__, ['itemid' => $itemid]));
+        // require_login(), capability checks, render...
+        $response->getBody()->write($OUTPUT->header() . $OUTPUT->footer());
+        return $response;
+    }
+}
+```
+
+Shim the legacy URL (`local/example/view.php?id=5`) in a `classes/route/shim/` class using `route_controller`, then reduce `view.php` to `require_once('../../r.php');`:
+
+```php
+// Shim paths are relative to the component dir: '/view.php' -> /local/example/view.php
+#[route(path: '/view.php', queryparams: [
+    new \core\router\schema\parameters\query_parameter(name: 'id', type: \core\param::INT, required: true),
+])]
+public function view(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface {
+    $params = $request->getQueryParams();
+    return self::redirect_to_callable($request, $response,
+        [\local_example\route\controller\item_page::class, 'view'],
+        pathparams: ['itemid' => $params['id']], excludeparams: ['id']);
+}
+```
+
+## Dependency injection
+
+Typed method args not matching a request attribute are resolved from `\core\di` (e.g. `\core\output\mustache_template_source_loader $loader`). Since 5.3 property injection is the recommended approach in controllers (MDL-89528):
+
+```php
+class items {
+    #[\DI\Attribute\Inject]
+    private \core\formatting $formatter; // not readonly: populated after construction
+}
+```
+
+`\core\di::make()` (5.3) builds a fresh instance per call; `\core\di::get()` returns the shared one. Never inject `ContainerInterface`. Mock in tests with `\core\di::set()`.
+
+## Testing routes
+
+```php
+<?php
+namespace local_example\route\api;
+
+use core\tests\router\route_testcase;
+
+#[\PHPUnit\Framework\Attributes\CoversClass(items::class)]
+final class items_test extends route_testcase {
+    public function test_get_item(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $item = /* create via your plugin generator */;
+
+        $this->add_class_routes_to_route_loader(items::class); // before get_router()/process_*
+        // The mocking loader omits the component segment: request "/items/{id}".
+        $response = $this->process_api_request('GET', "/items/{$item->id}");
+
+        $this->assert_valid_response($response, 200);
+        $this->assertEquals($item->id, $this->decode_response($response)->id);
+    }
+
+    public function test_scopes(): void {
+        $this->assert_route_required_scopes([['local_example:item:read']], [items::class, 'get_item']);
+        $this->assert_route_not_authorized_with_scopes(['local_example:item:write'], [items::class, 'get_item']);
+    }
+}
+```
+
+Other helpers: `process_request($method, $path, $prefix)`, `create_request()`, `assert_access_denied_response()`, `assert_not_found_response()`, `assert_invalid_parameter_response()`, `assert_route_is_scoped()`, `assert_route_is_unscoped()`, `assert_route_authorized_with_scopes()`.
+
+## Routes vs external functions
+
+| Need | Use |
+|---|---|
+| Mobile app, `core/ajax`, existing `wstoken` clients | External function (`db/services.php`) |
+| Resource-oriented REST, HTTP verbs, OpenAPI docs | `route\api` |
+| Third-party integration with OAuth2 / PATs and least-privilege scopes | `route\api` + `#[scopeset]` (5.3+) |
+| Clean URL for a UI page | `route\controller` (+ `route\shim` for old URLs) |
+
+Both can coexist: keep business logic in a shared class called from each.
+
+## Moodle version notes
+
+| Moodle | Routing changes |
+|---|---|
+| 4.5 | Router introduced: `r.php`, `$CFG->routerconfigured`, `route\api` group at `/api/rest/v2`, OpenAPI spec |
+| 5.0 | Page routes (`route\controller`), shims (`route\shim`), `require_login` option; test base moved to `\core\tests\router\route_testcase` (MDL-83968) |
+| 5.1 | Code moves under `public/` (`public/r.php`, `public/lib/classes/router/`); shortlinks group `/s/` |
+| 5.2 | More mapped params: `query_course`, `query_coursemodule`, `path_coursemodule`, `path_section` |
+| 5.3 LTS | OAuth2 server (`/oauth2`), personal access tokens, `#[scopeset]` / `#[unscoped_resource]` enforced by core test, `route_testcase` scope assertions, Swagger `oauth2RedirectUrl`, `#[\DI\Attribute\Inject]` + `di::make()` (MDL-89528) |
+
+## Common Mistakes
+
+| Mistake | Fix |
+|---|---|
+| API route without `#[scopeset]`/`#[unscoped_resource]` | Add one; core PHPUnit fails otherwise (5.3) |
+| `scopes:` argument inside `#[route]` | Rejected with `coding_exception` in 5.3 — use `#[scopeset]` |
+| Empty `#[scopeset()]` | Throws; use `#[unscoped_resource]` |
+| Relying on scopes for authorisation | Scopes limit tokens only; still `require_capability()` |
+| Route not found after adding class | Purge caches; check `classes/route/api/` namespace spelling |
+| Testing `/api/rest/v2/...` URLs without `r.php` on a dev box | Set `routerconfigured` + rewrite, or use `/r.php/api/rest/v2/...` |
+| Path param missing from `pathtypes` | Every `{placeholder}` needs a `path_parameter` for validation |
+| Optional path param typed non-nullable | Use `?int $id` when default is `null` |
+| Returning `json_encode()` string | Return `payload_response` so output is schema-validated |
+| Adding routes after `get_router()` in tests | Add to the route loader first |
+| Making `#[Inject]` properties `readonly` | Not allowed — injected after construction |
+| Renaming a scope class | Breaking change for granted clients — add a new scope |
+
+## References
+
+- Routing: https://moodledev.io/docs/5.3/apis/subsystems/routing
+- Parameters: https://moodledev.io/docs/5.3/apis/subsystems/routing/parameters
+- Responses: https://moodledev.io/docs/5.3/apis/subsystems/routing/responses
+- Scopes: https://moodledev.io/docs/5.3/apis/subsystems/routing/scopes
+- Defining scopes: https://moodledev.io/docs/5.3/apis/subsystems/routing/defining-scopes
+- Testing: https://moodledev.io/docs/5.3/apis/subsystems/routing/testing
+- Dependency Injection: https://moodledev.io/docs/5.3/apis/core/di
+- Source: `public/lib/classes/router/`, `public/lib/classes/route/oauth2.php`, `public/lib/tests/classes/router/route_testcase.php`
 
 
 ---
@@ -3698,7 +5968,7 @@ You are a Moodle plugin scaffolding specialist. You generate complete, idiomatic
 You will be given (or asked to obtain):
 - **Plugin type** — `local`, `mod`, `block`, `format`, `theme`, `auth`, `enrol`, `report`, `qtype`, `filter`, `repository`
 - **Plugin name** — lowercase, no underscore in name part
-- **Target Moodle version** — `requires` field
+- **Target Moodle version** — `requires` field. Detect it from the site's `public/version.php` (5.1+) or `version.php` (`$branch`, `$version`) before asking; default to 5.3 LTS (`2026100500`)
 - **What it does** — short description; informs feature surface
 - **User data?** — drives privacy provider type
 - **Moodle root path** — where to write files
@@ -3985,6 +6255,95 @@ Reference the `moodle-plugin-development` skill for coding standard details.
 
 ---
 
+### /moodle-marketplace-check
+
+> Pre-submission check for the Moodle Marketplace (formerly the Plugins Directory) — runs the official plugin contribution checklist and approval blockers against a plugin and reports PASS / WARN / FAIL with fixes.
+
+Check whether the plugin at the given path is ready to submit to the Moodle Marketplace (https://marketplace.moodle.com). The Plugins Directory has moved to the Marketplace; the approval checklist below is the one Moodle HQ publishes at https://moodledev.io/general/community/plugincontribution/checklist.
+
+User's input: <args>
+
+## Procedure
+
+1. Resolve plugin path (default: cwd). Read `version.php` → `$plugin->component`, `version`, `requires`, `supported`, `release`, `maturity`, `dependencies`. Abort with a clear message if `version.php` is missing.
+2. Activate the `moodle-plugin-development`, `moodle-security-audit`, `moodle-privacy-gdpr` skills (and `moodle-backup-restore` for `mod_*`).
+3. If the moodle-mcp server is available, call `get_version_info()` to get the currently maintained Moodle versions. Otherwise use the version table in `moodle-upgrade-migration`.
+4. Run every check below. Do not stop at the first failure.
+5. If `phpcs` with the `moodle` standard is installed, run it (step C1). If not, print the install command and mark C1 as `SKIPPED`, not `PASS`.
+6. Print the report (format at the end). For each FAIL, give the file, line if known, and the exact fix.
+
+## A. Approval blockers (any FAIL here = will be rejected)
+
+| # | Check | How |
+|---|-------|-----|
+| A1 | Public issue tracker exists | README links to GitHub issues / tracker; ask the user if not determinable |
+| A2 | Cross-DB SQL | Grep `get_records_sql`, `get_record_sql`, `execute`, `get_fieldset_sql` etc. Flag MySQL-only syntax: backticks, `LIMIT` in SQL (use `$limitfrom/$limitnum`), `IFNULL`, `GROUP_CONCAT` (use `$DB->sql_group_concat()`), `CONCAT(` (use `$DB->sql_concat()`), `ILIKE`/`LIKE` on text (use `$DB->sql_like()`), `RAND()`, `NOW()`, `UNIX_TIMESTAMP`, double-quoted string literals |
+| A3 | No namespace collisions | Every global function, class, constant, DB table, setting and capability starts with the frankenstyle prefix (`mod_*` functions use `<modname>_` without `mod_`). No unprefixed globals |
+| A4 | Security guidelines | No `$_GET/$_POST/$_REQUEST/$_COOKIE` reads; `required_param`/`optional_param` with a specific `PARAM_*`; placeholders in all SQL; `require_login` + `require_capability` on every entry script; `require_sesskey()` / `confirm_sesskey()` before state changes; no `eval`, `unserialize` on user input, `call_user_func` with user data; output escaped (`s()`, `format_string`, `format_text`) |
+| A5 | Privacy API | `classes/privacy/provider.php` exists. `null_provider` only if truly no personal data. External-system integrations must declare `add_external_location_link()` in metadata |
+| A6 | `mod_*` has backup + restore | `backup/moodle2/backup_<name>_activity_task.class.php` and `restore_<name>_activity_task.class.php` (+ stepslib files) exist |
+| A7 | Trademark / commercial policy | Plugin name/description doesn't use "Moodle" as its own brand and doesn't replicate Moodle commercial products (e.g. Workplace). Flag for human review; don't guess |
+
+## B. Metadata
+
+| # | Check |
+|---|-------|
+| B1 | `$plugin->component` matches directory (`<type>/<name>`) |
+| B2 | `$plugin->requires` targets at least one currently maintained Moodle version; `$plugin->supported` set and plausible |
+| B3 | `$plugin->release` human-readable, `$plugin->maturity` set (`MATURITY_STABLE` for production) |
+| B4 | Dependencies on other plugins declared in `$plugin->dependencies` **and** mentioned in README |
+| B5 | Repo name follows `moodle-{plugintype}_{pluginname}` (check `git remote -v`) |
+| B6 | README.md exists: short + long description, install steps, any non-standard post-install steps, link to docs, tracker, screenshots |
+| B7 | Third-party subscription / API keys: README says so clearly and explains where to get credentials (reviewers need demo credentials) |
+| B8 | No step requires the admin to run `composer` or another build tool — vendor libs ship in the ZIP and are listed in `thirdpartylibs.xml` with a GPL-compatible license |
+| B9 | No binary blobs without source (compiled JS without `amd/src`, `.jar`, `.swf`, `.so`) |
+
+## C. Coding
+
+| # | Check |
+|---|-------|
+| C1 | `phpcs --standard=moodle <path>` — report error/warning counts. Install: `composer global config allow-plugins.dealerdirect/phpcodesniffer-composer-installer true && composer global require moodlehq/moodle-cs` |
+| C2 | Every PHP file starts with the GPL v3+ boilerplate and has `@copyright` and `@license http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later` |
+| C3 | Comments, identifiers and strings in English |
+| C4 | `styles.css` selectors are scoped (e.g. `.path-mod-<name> ...` or a plugin-specific class); flag bare element / generic class selectors |
+| C5 | Settings use `<component>/<setting>` names in `settings.php` and are read via `get_config('<component>', ...)` — never `$CFG->` for plugin settings, never `set_config()` without the component |
+| C6 | No hard-coded UI text — `get_string()` everywhere; `lang/en/<component>.php` is pure `$string['id'] = '...';` (no concatenation, heredoc, or logic); sentence case, not Title Case |
+| C7 | Only `lang/en` ships; other languages go to AMOS (lang.moodle.org) after approval |
+| C8 | Built `amd/build/*.min.js` in sync with `amd/src` (newer src → rebuild with `grunt amd`) |
+| C9 | `db/upgrade.php` savepoints match `version.php`; `db/install.xml` valid XMLDB |
+| C10 | PHPUnit and/or Behat tests present (not required, but reviewers and users notice) |
+
+## D. Functional (manual — list for the user, don't claim to have done them)
+
+- Install from the ZIP via *Site administration → Plugins → Install plugins* on a clean site.
+- Exercise the plugin with debugging set to DEVELOPER; no notices/warnings.
+- Test on MySQL **and** PostgreSQL (e.g. `moodle-plugin-ci` GitHub Actions matrix).
+- Privacy: run *Data requests → export/delete* for a test user.
+- `mod_*`: backup + restore a course containing the activity, with and without user data.
+
+## Report format
+
+```
+Moodle Marketplace pre-check — <component> <release> (<version>)
+Targets: requires <ver> | supported <range> | maintained now: <list>
+
+BLOCKERS
+  [FAIL] A2 Cross-DB SQL — classes/local/stats.php:88 uses GROUP_CONCAT → $DB->sql_group_concat()
+  [PASS] A3 Namespace collisions
+  ...
+METADATA  ...
+CODING    ...  (C1: 0 errors, 12 warnings)
+MANUAL    5 items — see list
+
+Verdict: NOT READY (2 blockers) | READY WITH WARNINGS | READY
+Submit at https://marketplace.moodle.com once all blockers pass.
+```
+
+Never claim READY if any A-check is FAIL or C1 was SKIPPED without saying so.
+
+
+---
+
 ### /moodle-mustache-lint
 
 > Lint Mustache templates for accessibility, security, hard-coded strings, and Moodle template conventions.
@@ -4082,7 +6441,7 @@ If `<args>` is empty or missing required values, ask the user:
 
 Then:
 
-1. Activate the `moodle-plugin-development` skill for conventions.
+1. Activate the `moodle-plugin-development` skill for conventions. Detect the Moodle version first (see its "Detect the target Moodle version" section): if `public/version.php` or `version.php` exists in `<moodle-root>`, read `$branch` and use it as the default `requires` instead of asking.
 2. Create the directory under `<moodle-root>/<typedir>/<name>/` (e.g., `local/attendance/`). If `<moodle-root>` is unknown, ask.
 3. Generate the minimum required files for the chosen plugin type using the cheatsheet in the `moodle-plugin-development` skill.
 4. Always include:
@@ -4096,7 +6455,7 @@ Then:
 
 Coding standards: 4-space indent, no closing `?>`, snake_case functions, PascalCase classes.
 
-If unsure about a Moodle version difference, prefer the convention used in Moodle 4.5+ and note any back-compat concerns.
+If unsure about a Moodle version difference, prefer the convention used in Moodle 5.3 LTS and note any back-compat concerns for 4.5 LTS.
 
 
 ---

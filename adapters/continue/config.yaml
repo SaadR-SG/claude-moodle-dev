@@ -1,16 +1,23 @@
 name: moodle-dev
-version: 0.3.0
+version: 0.6.0
 schema: v1
 rules:
   - uses: ./rules/moodle-accessibility.md
+  - uses: ./rules/moodle-ai-subsystem.md
   - uses: ./rules/moodle-amd-javascript.md
+  - uses: ./rules/moodle-backup-restore.md
   - uses: ./rules/moodle-behat-testing.md
+  - uses: ./rules/moodle-events-logging.md
+  - uses: ./rules/moodle-forms.md
   - uses: ./rules/moodle-hooks-api.md
   - uses: ./rules/moodle-mobile-app.md
   - uses: ./rules/moodle-performance.md
   - uses: ./rules/moodle-phpunit-testing.md
   - uses: ./rules/moodle-plugin-development.md
   - uses: ./rules/moodle-privacy-gdpr.md
+  - uses: ./rules/moodle-react-design-system.md
+  - uses: ./rules/moodle-report-builder.md
+  - uses: ./rules/moodle-routing-rest-api.md
   - uses: ./rules/moodle-security-audit.md
   - uses: ./rules/moodle-theme-development.md
   - uses: ./rules/moodle-upgrade-migration.md
@@ -25,6 +32,9 @@ prompts:
   - name: moodle-codestyle
     description: Run phpcs with the Moodle coding standard and fix reported issues.
     prompt: ./prompts/moodle-codestyle.md
+  - name: moodle-marketplace-check
+    description: Pre-submission check for the Moodle Marketplace (formerly the Plugins Directory) — runs the official plugin contribution checklist and approval blockers against a plugin and reports PASS / WARN / FAIL with fixes.
+    prompt: ./prompts/moodle-marketplace-check.md
   - name: moodle-mustache-lint
     description: Lint Mustache templates for accessibility, security, hard-coded strings, and Moodle template conventions.
     prompt: ./prompts/moodle-mustache-lint.md

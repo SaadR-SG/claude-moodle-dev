@@ -1,0 +1,5 @@
+Create a Moodle local plugin called local_coursestats in ./local/coursestats for Moodle 5.3.
+Expose a web service function local_coursestats_get_completion_rate(courseid) that returns the
+number of enrolled users and the number who completed the course, usable from AJAX and REST.
+Only users with a new capability local/coursestats:view in the course context may call it.
+Write all files needed. Do not ask questions; make reasonable assumptions.

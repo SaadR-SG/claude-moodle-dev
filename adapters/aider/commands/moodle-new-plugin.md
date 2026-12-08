@@ -14,7 +14,7 @@ If `<args>` is empty or missing required values, ask the user:
 
 Then:
 
-1. Activate the `moodle-plugin-development` skill for conventions.
+1. Activate the `moodle-plugin-development` skill for conventions. Detect the Moodle version first (see its "Detect the target Moodle version" section): if `public/version.php` or `version.php` exists in `<moodle-root>`, read `$branch` and use it as the default `requires` instead of asking.
 2. Create the directory under `<moodle-root>/<typedir>/<name>/` (e.g., `local/attendance/`). If `<moodle-root>` is unknown, ask.
 3. Generate the minimum required files for the chosen plugin type using the cheatsheet in the `moodle-plugin-development` skill.
 4. Always include:
@@ -28,4 +28,4 @@ Then:
 
 Coding standards: 4-space indent, no closing `?>`, snake_case functions, PascalCase classes.
 
-If unsure about a Moodle version difference, prefer the convention used in Moodle 4.5+ and note any back-compat concerns.
+If unsure about a Moodle version difference, prefer the convention used in Moodle 5.3 LTS and note any back-compat concerns for 4.5 LTS.

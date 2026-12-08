@@ -109,6 +109,15 @@ tests/run.sh
 python3 -m unittest tests.test_build_adapters
 ```
 
+Quality benchmark (optional, costs 2 Claude Code runs per prompt): does a change to the skills make generated plugins better?
+
+```
+bench/run.sh                         # needs claude CLI, php, composer
+python3 bench/score.py <results-dir> # re-score existing output
+```
+
+New benchmark prompts go in `bench/prompts/NN-name.txt`: self-contained, end with "Do not ask questions; make reasonable assumptions."
+
 End-to-end check with Claude Code:
 
 ```

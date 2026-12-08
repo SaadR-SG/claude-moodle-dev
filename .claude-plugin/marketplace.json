@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "moodle-dev",
-      "description": "13 skills + 8 commands + 2 agents for Moodle plugin scaffolding, XMLDB, web services, Hooks API, AMD/JS, PHPUnit, Behat, security, privacy, performance, accessibility, themes, mobile app, capability auditing, mustache linting, and cross-version upgrades. Pairs with the moodle-mcp companion server for live moodledev.io documentation lookups.",
+      "description": "20 skills + 9 commands + 2 agents for Moodle plugin scaffolding, XMLDB, web services, Routing/REST API, Hooks API, AI subsystem, backup/restore, report builder, forms, events, React, AMD/JS, PHPUnit, Behat, security, privacy, performance, accessibility, themes, mobile app, capability auditing, mustache linting, Moodle Marketplace pre-checks, and cross-version upgrades (4.5–5.3 LTS). Pairs with the moodle-mcp companion server for live moodledev.io documentation lookups.",
       "source": "./",
       "version": "0.6.0",
       "category": "development",
