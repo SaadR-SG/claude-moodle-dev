@@ -5,7 +5,7 @@ User's input: {{{ input }}}
 If `{{{ input }}}` is empty or missing required values, ask the user:
 1. Plugin type (one of: `local`, `mod`, `block`, `format`, `theme`, `auth`, `enrol`, `report`, `qtype`, `filter`, `repository`)
 2. Plugin name (lowercase, no underscores in the name part — frankenstyle becomes `<type>_<name>`)
-3. Target Moodle minimum version (default: latest LTS)
+3. Target Moodle minimum version (default: latest LTS — 5.3, `requires = 2026100500`; offer 4.5 LTS `2024100700` for wider reach)
 4. Whether the plugin will store user data (affects privacy provider choice)
 
 Then:

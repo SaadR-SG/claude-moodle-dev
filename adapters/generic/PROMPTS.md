@@ -1886,9 +1886,10 @@ defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'local_example';      // frankenstyle, must match dir
 $plugin->version   = 2026042500;           // YYYYMMDDXX, bump on any db/capability change
-$plugin->requires  = 2024100700;           // min Moodle version (4.5 LTS); use 2025041400 for 5.0+, 2025100600 for 5.1+, 2026042000 for 5.2+
+$plugin->requires  = 2026100500;           // min Moodle version (5.3 LTS); 2024100700 = 4.5 LTS, 2025041400 = 5.0, 2025100600 = 5.1, 2026042000 = 5.2
 $plugin->release   = '1.0.0';
 $plugin->maturity  = MATURITY_STABLE;      // ALPHA | BETA | RC | STABLE
+$plugin->supported = [405, 503];          // optional: tested branch range (4.5 LTS → 5.3 LTS)
 $plugin->dependencies = ['mod_quiz' => 2024100700];  // optional
 ```
 
@@ -2672,6 +2673,8 @@ Found a bug in Moodle core? **Don't open a public issue.** Email `security@moodl
 
 Moodle themes live under `theme/<name>/`. Almost all custom themes inherit from **Boost** (the bundled Bootstrap 5–based theme since 4.0). Override SCSS, layouts, and templates rather than building from scratch.
 
+**Moodle 5.3 LTS:** Classic theme removed from core — `$THEME->parents = ['classic']` breaks; re-parent to `boost`. Boost gains experimental colour modes (`data-bs-theme` on `<html>`, Bootstrap 5.3 API); use Design System tokens / CSS variables (`var(--bs-body-bg)`), never hard-coded hex, so themes survive dark mode.
+
 ## When to Use
 
 - Branding a Moodle install (logo, colors, fonts)
@@ -2971,7 +2974,7 @@ php admin/cli/build_theme_css.php --themes=yourtheme
 
 ### moodle-upgrade-migration
 
-> Use when upgrading a Moodle plugin across versions, fixing deprecated API usage, or migrating to Moodle 4.x/5.x (incl. 5.1/5.2) conventions — print_error, add_to_log, formslib changes, external_api namespace, Hooks API, /public doc-root, Routing Engine, PSR-4 migration, PHP 8.1–8.4 upgrades, and required upgrade.txt notes.
+> Use when upgrading a Moodle plugin across versions, fixing deprecated API usage, or migrating to Moodle 4.x/5.x (incl. 5.1/5.2/5.3 LTS) conventions — print_error, add_to_log, formslib changes, external_api namespace, Hooks API, /public doc-root, Routing Engine, PSR-4 migration, PHP 8.1–8.4 upgrades, and required upgrade.txt notes.
 
 # Moodle Upgrade & Migration
 
@@ -3167,6 +3170,27 @@ class content extends \core_courseformat\output\local\content { /* ... */ }
   - Pre-PHP 7 style constructors removed (no method named after class)
   - Everything in `lib/deprecatedlib.php` from ≤ 4.4 removed
 - New/expanded web services: `site_info`, `mobile_config`, `choice_results`.
+
+### 5.3 LTS (2026-10-05, build `2026100500`)
+
+- **LTS.** General support to 2027-10-04, security support to 2029-10-01. Default target for new plugins + next migration baseline after 4.5 LTS.
+- **PHP 8.3 min, 8.4 supported.** Sodium, 64-bit, `max_input_vars` ≥ 5000 (unchanged from 5.2).
+- **Upgrade path:** from 4.4 or later.
+- **DB minimums raised:** PostgreSQL 17, MariaDB 11.4. MySQL 8.4, SQL Server 2019 unchanged.
+- **Classic theme removed from core** (MDL-88351). Child themes of `classic` must re-parent to `boost`.
+- Deprecations:
+  - Legacy bare `\external_*` classes (`\external_api`, `\external_value`, `\external_single_structure`, ...) deprecated (MDL-81225) → use `\core_external\*`. Drop any ≤ 4.1 `class_alias` shims.
+  - `FEATURE_GROUPMEMBERSONLY` deprecated (MDL-83231) — remove from `<mod>_supports()`.
+  - Methods in `user/lib.php` migrating to classes (MDL-82650) — check `user/UPGRADING.md`.
+  - Heavily used AMD modules converted to ESM (MDL-88762) — check `UPGRADING.md` before importing core JS by old path.
+- New APIs:
+  - **Linear navigation:** formats opt in via `uses_linear_navigation()`; `cm_info::get_navigation_url()` / `set_navigation_url()` / `reset_navigation_url()` to change Previous/Next targets.
+  - **Sticky footer:** `$PAGE->set_supplementary_content(action_link)`.
+  - **Route scopes:** every `route\api` route needs `#[scopeset]` or `#[unscoped_resource]` — core PHPUnit test fails otherwise. OAuth2 + personal access tokens checked against scopes.
+  - **Boost colour modes** (experimental, `data-bs-theme`). Use Design System tokens / Bootstrap utilities, not literal colours.
+  - Symfony Console for CLI (MDL-85847), DI container injection via PHP attributes (MDL-89528), PHP API for mounting React components (MDL-89296), FloatingUI bundle, mail filtering/mutation API (MDL-69724), improved `extend_user_menu` hook (MDL-88938), `\core_auth\validate_user` for WS validation (MDL-88580).
+  - Built-in OAuth 2 server + personal access tokens; asynchronous course deletion; run scheduled task now (async).
+  - AI subsystem: Anthropic Claude provider plugin; DB action tables normalised (MDL-89123) — custom AI providers/actions must recheck.
 
 Always check `/public/lib/upgrade.txt` (path changed in 5.1) and per-component `UPGRADING.md` for the target version.
 
@@ -3435,8 +3459,11 @@ Skipping any of (1)-(3) is a security bug.
 
 | Moodle | Namespace |
 |--------|-----------|
+| 5.3+   | `core_external\*` only — bare `\external_*` aliases deprecated (MDL-81225) |
 | 4.2+   | `core_external\external_api` (etc.) |
 | ≤ 4.1  | bare `external_api` (no namespace) |
+
+**5.3 REST routes (Routing Engine):** every class in `route\api` must carry `#[scopeset]` or `#[unscoped_resource]` next to `#[route]` — core PHPUnit enforces it. OAuth2 / personal access tokens are checked against scopes *and* capabilities; still call `require_capability()`.
 
 For 4.2+ compatibility wrappers, see `lib/classes/external/`.
 
@@ -4050,7 +4077,7 @@ User's input: <args>
 If `<args>` is empty or missing required values, ask the user:
 1. Plugin type (one of: `local`, `mod`, `block`, `format`, `theme`, `auth`, `enrol`, `report`, `qtype`, `filter`, `repository`)
 2. Plugin name (lowercase, no underscores in the name part — frankenstyle becomes `<type>_<name>`)
-3. Target Moodle minimum version (default: latest LTS)
+3. Target Moodle minimum version (default: latest LTS — 5.3, `requires = 2026100500`; offer 4.5 LTS `2024100700` for wider reach)
 4. Whether the plugin will store user data (affects privacy provider choice)
 
 Then:

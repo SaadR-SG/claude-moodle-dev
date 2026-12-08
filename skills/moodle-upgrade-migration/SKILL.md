@@ -1,6 +1,6 @@
 ---
 name: moodle-upgrade-migration
-description: Use when upgrading a Moodle plugin across versions, fixing deprecated API usage, or migrating to Moodle 4.x/5.x (incl. 5.1/5.2) conventions — print_error, add_to_log, formslib changes, external_api namespace, Hooks API, /public doc-root, Routing Engine, PSR-4 migration, PHP 8.1–8.4 upgrades, and required upgrade.txt notes.
+description: Use when upgrading a Moodle plugin across versions, fixing deprecated API usage, or migrating to Moodle 4.x/5.x (incl. 5.1/5.2/5.3 LTS) conventions — print_error, add_to_log, formslib changes, external_api namespace, Hooks API, /public doc-root, Routing Engine, PSR-4 migration, PHP 8.1–8.4 upgrades, and required upgrade.txt notes.
 ---
 
 # Moodle Upgrade & Migration
@@ -197,6 +197,27 @@ class content extends \core_courseformat\output\local\content { /* ... */ }
   - Pre-PHP 7 style constructors removed (no method named after class)
   - Everything in `lib/deprecatedlib.php` from ≤ 4.4 removed
 - New/expanded web services: `site_info`, `mobile_config`, `choice_results`.
+
+### 5.3 LTS (2026-10-05, build `2026100500`)
+
+- **LTS.** General support to 2027-10-04, security support to 2029-10-01. Default target for new plugins + next migration baseline after 4.5 LTS.
+- **PHP 8.3 min, 8.4 supported.** Sodium, 64-bit, `max_input_vars` ≥ 5000 (unchanged from 5.2).
+- **Upgrade path:** from 4.4 or later.
+- **DB minimums raised:** PostgreSQL 17, MariaDB 11.4. MySQL 8.4, SQL Server 2019 unchanged.
+- **Classic theme removed from core** (MDL-88351). Child themes of `classic` must re-parent to `boost`.
+- Deprecations:
+  - Legacy bare `\external_*` classes (`\external_api`, `\external_value`, `\external_single_structure`, ...) deprecated (MDL-81225) → use `\core_external\*`. Drop any ≤ 4.1 `class_alias` shims.
+  - `FEATURE_GROUPMEMBERSONLY` deprecated (MDL-83231) — remove from `<mod>_supports()`.
+  - Methods in `user/lib.php` migrating to classes (MDL-82650) — check `user/UPGRADING.md`.
+  - Heavily used AMD modules converted to ESM (MDL-88762) — check `UPGRADING.md` before importing core JS by old path.
+- New APIs:
+  - **Linear navigation:** formats opt in via `uses_linear_navigation()`; `cm_info::get_navigation_url()` / `set_navigation_url()` / `reset_navigation_url()` to change Previous/Next targets.
+  - **Sticky footer:** `$PAGE->set_supplementary_content(action_link)`.
+  - **Route scopes:** every `route\api` route needs `#[scopeset]` or `#[unscoped_resource]` — core PHPUnit test fails otherwise. OAuth2 + personal access tokens checked against scopes.
+  - **Boost colour modes** (experimental, `data-bs-theme`). Use Design System tokens / Bootstrap utilities, not literal colours.
+  - Symfony Console for CLI (MDL-85847), DI container injection via PHP attributes (MDL-89528), PHP API for mounting React components (MDL-89296), FloatingUI bundle, mail filtering/mutation API (MDL-69724), improved `extend_user_menu` hook (MDL-88938), `\core_auth\validate_user` for WS validation (MDL-88580).
+  - Built-in OAuth 2 server + personal access tokens; asynchronous course deletion; run scheduled task now (async).
+  - AI subsystem: Anthropic Claude provider plugin; DB action tables normalised (MDL-89123) — custom AI providers/actions must recheck.
 
 Always check `/public/lib/upgrade.txt` (path changed in 5.1) and per-component `UPGRADING.md` for the target version.
 
