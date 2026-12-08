@@ -188,6 +188,19 @@ Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-
 | `/moodle-capability-audit` | Cross-check `db/access.php` against runtime `has_capability` use |
 | `/moodle-marketplace-check` | Pre-submission check for the [Moodle Marketplace](https://marketplace.moodle.com): official approval blockers, metadata, coding — PASS/WARN/FAIL with fixes |
 
+### Auto-fix hook
+
+After Claude writes or edits a `.php` file inside a Moodle plugin, a `PostToolUse` hook runs `phpcbf --standard=moodle` on it, then hands anything phpcbf can't fix (missing docblocks, `@copyright`/`@license` tags, …) back to Claude to fix. Formatting rules alone don't stick — see [Benchmark](#benchmark) — so the plugin enforces them.
+
+Needs [moodle-cs](https://github.com/moodlehq/moodle-cs). The hook finds it in a Moodle checkout's `vendor/bin`, on `PATH`, or in your global composer dir; without it the hook does nothing.
+
+```
+composer global config allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
+composer global require moodlehq/moodle-cs
+```
+
+Turn it off with `MOODLE_DEV_AUTOFIX=0`, or keep the formatting fixes but skip the feedback with `MOODLE_DEV_AUTOFIX_REPORT=0`. Point at a specific install with `MOODLE_DEV_PHPCBF=/path/to/phpcbf`.
+
 ### Subagents
 
 | Agent | Use case |
@@ -257,7 +270,7 @@ Results land in `$TMPDIR/moodle-dev-bench/<date>/RESULTS.md` (outside the repo, 
 What it shows:
 - **Where it matters most is new APIs.** Without moodle-dev, the model never put the 5.3 REST route where the Routing Engine expects it and never declared scopes. With it, every run did. It also writes tests and remembers the privacy provider.
 - **On security basics, today's model is already good** without help. Both variants pass nearly every generic check.
-- **Code style is not improved:** phpcs errors vary a lot between runs (9–44 on the same prompt), and the extra test files add more. The most common error in both variants is a blank line after `{`. Run `phpcbf --standard=moodle` on generated code; an automatic fixer is on the roadmap.
+- **Code style is not improved:** phpcs errors vary a lot between runs (9–44 on the same prompt), and the extra test files add more. The most common error in both variants is a blank line after `{`. The plugin now ships an [auto-fix hook](#auto-fix-hook) that runs `phpcbf` after every PHP write; these numbers were measured before it existed.
 
 Raw per-task results: [`bench/RESULTS-2026-12-08.md`](bench/RESULTS-2026-12-08.md).
 
@@ -304,6 +317,7 @@ scripts/build-adapters.py   # regenerates adapters/ from canonical files
 install.sh                  # one-liner adapter installer for non-Claude assistants
 tests/run.sh                # structural test harness (run before commit)
 docs/ADAPTER_AUTHORING.md   # how to add a new assistant
+hooks/                      # Claude Code plugin hooks: hooks.json + moodle-autofix.sh (phpcbf after PHP writes)
 .githooks/pre-commit        # phpcs + PHPUnit + version.php monotonicity (install: git config core.hooksPath .githooks)
 .github/workflows/lint.yml     # CI: JSON, frontmatter, adapter sync, links, spellcheck, actionlint
 .github/workflows/release.yml  # tag-driven release: bundle + changelog extraction + GH release
@@ -340,7 +354,7 @@ PHP support: 8.1+ for Moodle 4.x, 8.2+ for 5.0/5.1, 8.3+ for 5.2/5.3. PHP 8.4 te
 
 ## Roadmap
 
-- [ ] Auto-fix hook: run `phpcbf --standard=moodle` on PHP files Claude writes (benchmark shows style rules alone don't stick)
+- [x] Auto-fix hook: run `phpcbf --standard=moodle` on PHP files Claude writes (benchmark showed style rules alone don't stick)
 - [ ] `moodle-question-bank` skill (qtype/qbank deeper coverage)
 - [ ] `moodle-h5p` skill
 - [ ] `moodle-lti-tool` skill (LTI 1.3 tool/provider)

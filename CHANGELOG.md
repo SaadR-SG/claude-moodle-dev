@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/demo/demo.tape`: vhs script for the README demo GIF.
 - `.github/social-preview.png` (1280×640) rendered from the SVG.
 
+- **Auto-fix hook** (`hooks/hooks.json`, `hooks/moodle-autofix.sh`): after Claude writes or edits a `.php` file inside a Moodle plugin, runs `phpcbf --standard=moodle` and feeds remaining moodle-cs errors back to Claude. No-op without moodle-cs; `MOODLE_DEV_AUTOFIX=0` disables it.
+- Benchmark: harder 5.3 prompts (backup/restore, route scopes, Hooks API) with per-prompt checks, `BENCH_REPS`/`BENCH_JOBS`/`BENCH_ONLY`, resume, skill-use tracking, "runs with tests". Round-2 results (36 runs) in `bench/RESULTS-2026-12-08.md`.
+
 ### Changed
 
 - README: Benchmark section, AGENTS.md install, 5.3 LTS compatibility row, new skills/commands.
