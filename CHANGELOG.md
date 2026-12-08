@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- README told users to `pipx install moodle-mcp`, but that PyPI name belongs to an unrelated project. It now installs from GitHub until `moodledev-mcp` is published.
+- README told users to `pipx install moodle-mcp`, but that PyPI name belongs to an unrelated project. It now installs from GitHub until `moodle-devtools-mcp` is published.
 
 ## [0.6.0] - 2026-12-08
 
