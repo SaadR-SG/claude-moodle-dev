@@ -69,6 +69,29 @@ $plugin->supported = [405, 503];          // optional: tested branch range (4.5 
 $plugin->dependencies = ['mod_quiz' => 2024100700];  // optional
 ```
 
+## Detect the target Moodle version first
+
+Before writing code, read the site's core version file — advice differs per branch (`/public` layout, Hooks API, React, route scopes).
+
+```bash
+# 5.1+ moves core under public/; older sites have version.php at the root.
+f=public/version.php; [ -f "$f" ] || f=version.php
+grep -E '^\$(version|branch|release)' "$f"
+# $branch = '503' -> 5.3, '405' -> 4.5. $version -> exact build for $plugin->requires.
+```
+
+Working inside a plugin repo with no Moodle checkout? Use the plugin's own `$plugin->requires` / `$plugin->supported`, or ask.
+
+| `$branch` | Moodle | `requires` floor | Key differences to apply |
+|-----------|--------|------------------|--------------------------|
+| `405` | 4.5 LTS | `2024100700` | Hooks API available; no `/public`; Bootstrap 4 utility classes still common |
+| `500` | 5.0 | `2025041400` | Bootstrap 5 classes (`ms-*`, `data-bs-*`), `core_ai` |
+| `501` | 5.1 | `2025100600` | Core under `public/`; `UPGRADING.md` per component |
+| `502` | 5.2 | `2026042000` | PHP 8.3; React in core; Oracle gone |
+| `503` | 5.3 LTS | `2026100500` | Route `#[scopeset]` required; Classic theme gone; colour modes |
+
+Never use an API newer than the lowest branch in `$plugin->supported`. When the range spans a breaking change, guard with `class_exists()` / `method_exists()` and note it in `UPGRADING.md`.
+
 ## db/install.xml + upgrade.php
 
 - Edit `install.xml` via Moodle XMLDB editor (`Site admin -> Development -> XMLDB editor`) — never hand-edit.
