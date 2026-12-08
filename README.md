@@ -237,12 +237,12 @@ See [EXAMPLES.md](EXAMPLES.md) for 30+ prompts covering scaffolding, upgrades, t
 Same prompt, two runs: Claude Code alone vs. Claude Code + moodle-dev. Output is scored with `phpcs --standard=moodle` ([moodle-cs](https://github.com/moodlehq/moodle-cs)) and 9 Moodle checks: GPL header, `MOODLE_INTERNAL`, `version.php`, privacy provider, lang strings, no superglobals, `require_login`, sesskey, SQL placeholders.
 
 ```
-bench/run.sh            # needs claude CLI, php, composer; 2 runs per prompt in bench/prompts/
+bench/run.sh            # needs Claude Code (CLI or VS Code extension), php, composer; 2 runs per prompt in bench/prompts/
 ```
 
-Results land in `bench/results/<date>/RESULTS.md`. Add your own prompts to `bench/prompts/` — PRs with new tasks welcome.
+Results land in `$TMPDIR/moodle-dev-bench/<date>/RESULTS.md` (outside the repo, so the baseline cannot read the skills). Works with the Claude Code CLI or the VS Code extension's bundled binary; override with `CLAUDE_BIN`. Add your own prompts to `bench/prompts/` — PRs with new tasks welcome.
 
-<!-- Paste the Totals table from bench/results/<date>/RESULTS.md here. -->
+<!-- Paste the Totals table from RESULTS.md here. -->
 
 ## Comparison
 
