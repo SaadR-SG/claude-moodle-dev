@@ -103,7 +103,7 @@ Paste relevant sections from [`adapters/generic/PROMPTS.md`](adapters/generic/PR
 | `lookup_db_xmldb(query)` | XMLDB / schema / `upgrade.php` patterns. |
 | `list_plugin_types()` | Every Moodle plugin type with one-line hint + docs URL. |
 | `get_version_info()` | Current Moodle versions parsed from `/general/releases`. |
-| `search_tracker(query, limit)` | Issue search against `tracker.moodle.org` (Jira). |
+| `search_tracker(query, limit)` | Issue search against the Moodle tracker (Jira Cloud, `moodle.atlassian.net`). |
 
 Plus MCP **resources** (`moodle://docs/apis/...`) and **prompts** (`moodle-plugin-skeleton`, `moodle-capability-review`, `moodle-hooks-migration`).
 
