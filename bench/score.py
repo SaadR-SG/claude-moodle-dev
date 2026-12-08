@@ -46,8 +46,10 @@ def check(root: Path) -> dict[str, bool]:
     entry = [p for p in files if p.parent == root and p.name not in
              {"version.php", "lib.php", "settings.php", "locallib.php"}
              and "require_once" in texts[p] and "config.php" in texts[p]]
+    # Namespaced class-only files (classes/, tests/) need no guard; moodle-cs flags one as unneeded.
     nonclass = [p for p in files if "classes" not in p.relative_to(root).parts
-                and "lang" not in p.relative_to(root).parts]
+                and "lang" not in p.relative_to(root).parts
+                and not re.search(r"^namespace\s", texts[p], re.M)]
     vp = texts.get(root / "version.php", "")
     return {
         "gpl_header": bool(files) and all("GNU General Public License" in t for t in texts.values()),
@@ -65,6 +67,11 @@ def check(root: Path) -> dict[str, bool]:
             re.search(r"(get_records?_sql|execute|get_field_sql)\([^;]*\"\s*\.\s*\$", t)
             for t in texts.values()),
     }
+
+
+def has_tests(root: Path) -> bool:
+    """PHPUnit or Behat tests shipped (Marketplace reviewers look for them)."""
+    return any(root.glob("tests/**/*_test.php")) or any(root.glob("tests/behat/*.feature"))
 
 
 def parse_checks(path: Path) -> list[tuple[str, str]]:
@@ -160,7 +167,7 @@ def main() -> None:
                 agg.setdefault((prompt_dir.name, variant_dir.name), []).append({
                     "ok": True, "err": max(err, 0), "warn": max(warn, 0),
                     "checks": sum(res.values()), "task": sum(ok for _, ok in task),
-                    "task_n": len(task), "skills": used,
+                    "task_n": len(task), "skills": used, "tests": has_tests(root),
                 })
                 failed = [CHECKS[k] for k, ok in res.items() if not ok] + [n for n, ok in task if not ok]
                 if failed:
@@ -170,18 +177,19 @@ def main() -> None:
         ok = [r for r in runs if r["ok"]]
         n = len(runs)
         if not ok:
-            return ["—", "—", "no plugin", "—", f"0/{n}"]
+            return ["—", "—", "no plugin", "—", "—", f"0/{n}"]
         task_n = sum(r["task_n"] for r in ok)
         return [
             f"{sum(r['err'] for r in ok) / len(ok):.1f}",
             f"{sum(r['warn'] for r in ok) / len(ok):.1f}",
             f"{sum(r['checks'] for r in ok)}/{len(ok) * len(CHECKS)}",
             f"{sum(r['task'] for r in ok)}/{task_n}" if task_n else "—",
+            f"{sum(1 for r in ok if r['tests'])}/{n}",
             f"{sum(1 for r in runs if r['skills'])}/{n}",
         ]
 
-    head = "| {} | phpcs errors (avg) | phpcs warnings (avg) | Moodle checks | Task checks | Runs using a skill |"
-    sep = "| --- | ---: | ---: | ---: | ---: | ---: |"
+    head = "| {} | phpcs errors (avg) | phpcs warnings (avg) | Moodle checks | Task checks | Runs with tests | Runs using a skill |"
+    sep = "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"
     md = ["# moodle-dev benchmark results", "", head.format("Task | Variant"), sep.replace("| --- |", "| --- | --- |", 1)]
     for (task, variant), runs in sorted(agg.items()):
         md.append(f"| {task} | {variant} | " + " | ".join(fmt(runs)) + " |")

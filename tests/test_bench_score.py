@@ -45,6 +45,24 @@ class TaskChecksTests(unittest.TestCase):
         self.assertEqual([ok for _, ok in results], [True, False, True, False])
 
 
+class MoodleInternalCheckTests(unittest.TestCase):
+    def test_namespaced_test_file_needs_no_guard(self) -> None:
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "version.php").write_text("<?php\ndefined('MOODLE_INTERNAL') || die();\n$plugin->component = 'local_x';\n$plugin->requires = 1;\n")
+            (root / "tests" / "thing_test.php").write_text("<?php\nnamespace local_x;\nfinal class thing_test extends \\advanced_testcase {}\n")
+            self.assertTrue(bs.check(root)["moodle_internal"])
+            self.assertTrue(bs.has_tests(root))
+
+    def test_unguarded_lib_file_fails(self) -> None:
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "lib.php").write_text("<?php\nfunction local_x_foo() {}\n")
+            self.assertFalse(bs.check(root)["moodle_internal"])
+            self.assertFalse(bs.has_tests(root))
+
+
 class SkillsUsedTests(unittest.TestCase):
     def test_extracts_skill_tool_calls_from_stream_json(self) -> None:
         with TemporaryDirectory() as d:
