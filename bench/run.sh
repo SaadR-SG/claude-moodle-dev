@@ -43,6 +43,7 @@ fi
 run_one() {
   # One headless run. stream-json keeps tool calls, so score.py can see which skills were used.
   local prompt_file="$1" variant="$2" dir="$3"
+  rm -rf "$dir"   # only now, when this run starts: never delete queued or finished runs up front
   mkdir -p "$dir"
   local args=(-p "$(cat "$prompt_file")" --permission-mode acceptEdits
               --output-format stream-json --verbose
@@ -64,12 +65,10 @@ for prompt in "$ROOT"/bench/prompts/$ONLY.txt; do
   for r in $(seq 1 "$REPS"); do
     for variant in baseline with-moodle-dev; do
       d="$OUT/$name/$variant/r$r"
-      # Resume: skip runs that already finished without an API/usage-limit error.
-      if [ -f "$d/.transcript.jsonl" ] && grep -q '"type":"result"' "$d/.transcript.jsonl" \
-         && ! grep -q '"is_error":true' "$d/.transcript.jsonl"; then
+      # Resume: skip runs whose final result event is a success (score.py --finished).
+      if python3 "$ROOT/bench/score.py" "$d/.transcript.jsonl" --finished; then
         continue
       fi
-      rm -rf "$d"
       printf '%s\t%s\t%s\n' "$prompt" "$variant" "$d" >> "$jobs_file"
     done
   done

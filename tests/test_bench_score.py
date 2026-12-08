@@ -84,6 +84,39 @@ class SkillsUsedTests(unittest.TestCase):
         self.assertEqual(bs.skills_used(Path("/nonexistent/.transcript.jsonl")), [])
 
 
+class RunFinishedTests(unittest.TestCase):
+    def _write(self, d: Path, events: list) -> Path:
+        f = d / ".transcript.jsonl"
+        f.write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        return f
+
+    def test_finished_run_with_failed_tool_calls_counts_as_finished(self) -> None:
+        # Regression: a tool_result with is_error:true inside a successful run
+        # must not mark the whole run as failed (that wiped finished runs).
+        with TemporaryDirectory() as d:
+            f = self._write(Path(d), [
+                {"type": "user", "message": {"content": [
+                    {"type": "tool_result", "is_error": True, "content": "php: command blocked"}]}},
+                {"type": "result", "subtype": "success", "is_error": False, "result": "done"},
+            ])
+            self.assertTrue(bs.run_finished(f))
+
+    def test_usage_limit_run_is_not_finished(self) -> None:
+        with TemporaryDirectory() as d:
+            f = self._write(Path(d), [
+                {"type": "system", "subtype": "init"},
+                {"type": "result", "subtype": "success", "is_error": True,
+                 "result": "You've hit your session limit"},
+            ])
+            self.assertFalse(bs.run_finished(f))
+
+    def test_killed_run_without_result_is_not_finished(self) -> None:
+        with TemporaryDirectory() as d:
+            f = self._write(Path(d), [{"type": "system", "subtype": "init"}])
+            self.assertFalse(bs.run_finished(f))
+            self.assertFalse(bs.run_finished(Path(d) / "missing.jsonl"))
+
+
 class RunDirsTests(unittest.TestCase):
     def test_run_dirs_handles_reps_and_flat_layout(self) -> None:
         with TemporaryDirectory() as d:

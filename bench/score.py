@@ -124,6 +124,25 @@ def skills_used(transcript: Path) -> list[str]:
     return names
 
 
+def run_finished(transcript: Path) -> bool:
+    """True if the run ended with a non-error `result` event.
+
+    Only the final result event counts: tool_result blocks inside a good run
+    can carry is_error:true (e.g. a blocked shell command).
+    """
+    if not transcript.exists():
+        return False
+    last = None
+    for line in transcript.read_text(errors="ignore").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "result":
+            last = event
+    return last is not None and last.get("is_error") is False
+
+
 def run_dirs(variant_dir: Path) -> list[Path]:
     reps = sorted(p for p in variant_dir.iterdir() if p.is_dir() and re.fullmatch(r"r\d+", p.name))
     return reps or [variant_dir]
@@ -144,7 +163,11 @@ def main() -> None:
     ap.add_argument("results", type=Path)
     ap.add_argument("--phpcs", default=shutil.which("phpcs") or "phpcs")
     ap.add_argument("--prompts", type=Path, default=Path(__file__).resolve().parent / "prompts")
+    ap.add_argument("--finished", action="store_true",
+                    help="exit 0 if <results> is a transcript of a finished run, else 1")
     a = ap.parse_args()
+    if a.finished:
+        raise SystemExit(0 if run_finished(a.results) else 1)
 
     # (task, variant) -> list of per-run dicts
     agg: dict[tuple[str, str], list[dict]] = {}
@@ -155,6 +178,9 @@ def main() -> None:
             for run in run_dirs(variant_dir):
                 label = f"{prompt_dir.name} / {variant_dir.name}" + (f" / {run.name}" if run != variant_dir else "")
                 used = skills_used(run / ".transcript.jsonl")
+                if (run / ".transcript.jsonl").exists() and not run_finished(run / ".transcript.jsonl"):
+                    failures.append(f"- **{label}:** run did not finish (usage limit / killed) — excluded")
+                    continue
                 root = plugin_root(run)
                 if root is None:
                     agg.setdefault((prompt_dir.name, variant_dir.name), []).append(
