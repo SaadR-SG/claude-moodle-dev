@@ -1,0 +1,6 @@
+Create a Moodle local plugin called local_feedbackbox in ./local/feedbackbox for Moodle 5.3.
+Logged-in users can submit a short text feedback (max 500 chars) from a page at /local/feedbackbox/index.php.
+Managers can list all feedback at /local/feedbackbox/manage.php and delete entries.
+Store feedback in a database table with userid, courseid (optional), message, timecreated.
+Add an admin setting to enable/disable the feature.
+Write all files needed. Do not ask questions; make reasonable assumptions.
