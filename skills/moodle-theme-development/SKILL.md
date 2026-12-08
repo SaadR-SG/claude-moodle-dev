@@ -9,6 +9,8 @@ description: Use when developing Moodle themes — Boost child themes, theme/you
 
 Moodle themes live under `theme/<name>/`. Almost all custom themes inherit from **Boost** (the bundled Bootstrap 5–based theme since 4.0). Override SCSS, layouts, and templates rather than building from scratch.
 
+**Moodle 5.3 LTS:** Classic theme removed from core — `$THEME->parents = ['classic']` breaks; re-parent to `boost`. Boost gains experimental colour modes (`data-bs-theme` on `<html>`, Bootstrap 5.3 API); use Design System tokens / CSS variables (`var(--bs-body-bg)`), never hard-coded hex, so themes survive dark mode.
+
 ## When to Use
 
 - Branding a Moodle install (logo, colors, fonts)

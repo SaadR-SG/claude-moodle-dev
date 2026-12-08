@@ -5,6 +5,19 @@ All notable changes to `moodle-dev` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Moodle 5.3 LTS support (#7): `moodle-upgrade-migration` gains a 5.3 section (PHP/DB minimums, Classic theme removal, `\external_*` + `FEATURE_GROUPMEMBERSONLY` deprecations, linear navigation, sticky footer, route scopes, colour modes, OAuth 2 server, AI provider changes).
+- `moodle-web-services`: 5.3 route `#[scopeset]` / `#[unscoped_resource]` requirement.
+- `moodle-theme-development`: Classic removal + colour-mode-safe styling.
+
+### Changed
+
+- Default `$plugin->requires` is now 5.3 LTS (`2026100500`); `$plugin->supported` example added. `/moodle-new-plugin` offers 4.5 LTS for wider reach.
+- README badges: version 0.5.0, Moodle 4.5 LTS – 5.3 LTS.
+
 ## [0.5.0] - 2026-06-06
 
 ### Added

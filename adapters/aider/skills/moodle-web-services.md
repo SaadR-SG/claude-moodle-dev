@@ -139,8 +139,11 @@ Skipping any of (1)-(3) is a security bug.
 
 | Moodle | Namespace |
 |--------|-----------|
+| 5.3+   | `core_external\*` only — bare `\external_*` aliases deprecated (MDL-81225) |
 | 4.2+   | `core_external\external_api` (etc.) |
 | ≤ 4.1  | bare `external_api` (no namespace) |
+
+**5.3 REST routes (Routing Engine):** every class in `route\api` must carry `#[scopeset]` or `#[unscoped_resource]` next to `#[route]` — core PHPUnit enforces it. OAuth2 / personal access tokens are checked against scopes *and* capabilities; still call `require_capability()`.
 
 For 4.2+ compatibility wrappers, see `lib/classes/external/`.
 
