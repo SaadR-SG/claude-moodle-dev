@@ -1,0 +1,6 @@
+Create a Moodle activity module called mod_quicknote in ./mod/quicknote for Moodle 5.3.
+Teachers add a "quick note" activity with a name and an intro. Each student can post one short
+reply (max 1000 chars) which is stored in its own database table.
+The activity must fully support course backup and restore, including student replies when user data
+is included. Students' replies are personal data.
+Write all files needed. Do not ask questions; make reasonable assumptions.

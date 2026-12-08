@@ -106,17 +106,17 @@ Structural checks (fast, run before commit):
 
 ```
 tests/run.sh
-python3 -m unittest tests.test_build_adapters
+python3 -m unittest tests.test_build_adapters tests.test_bench_score   # also run by tests/run.sh
 ```
 
 Quality benchmark (optional, costs 2 Claude Code runs per prompt): does a change to the skills make generated plugins better?
 
 ```
-bench/run.sh                         # needs claude CLI, php, composer
+BENCH_REPS=3 BENCH_JOBS=4 bench/run.sh   # needs Claude Code (CLI or VS Code extension), php, composer
 python3 bench/score.py <results-dir> # re-score existing output
 ```
 
-New benchmark prompts go in `bench/prompts/NN-name.txt`: self-contained, end with "Do not ask questions; make reasonable assumptions."
+New benchmark prompts go in `bench/prompts/NN-name.txt`: self-contained, end with "Do not ask questions; make reasonable assumptions." Add an optional `NN-name.checks` with `file:` / `match:` / `nomatch:` lines for task-specific pass/fail checks.
 
 End-to-end check with Claude Code:
 

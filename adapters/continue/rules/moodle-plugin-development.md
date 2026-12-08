@@ -195,18 +195,32 @@ Moodle 4.4+: prefer the new hooks API (`\core\hook\manager`) over magic callback
 
 ## Privacy (GDPR) — Required
 
-Every plugin must declare privacy. Minimum (no user data stored):
+**Every** plugin ships `classes/privacy/provider.php` — including local plugins that only expose web services, blocks with no tables, and themes. A missing provider is a Marketplace approval blocker. Always generate it, even when nobody asks. Minimum (no personal data stored):
 
 ```php
-// classes/privacy/provider.php
+// classes/privacy/provider.php  (PSR-4: no MOODLE_INTERNAL check)
 namespace local_example\privacy;
-defined('MOODLE_INTERNAL') || die();
+
+/**
+ * Privacy provider for local_example.
+ *
+ * @package    local_example
+ * @copyright  2026 Your Name <you@example.com>
+ * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
 class provider implements \core_privacy\local\metadata\null_provider {
+    /**
+     * Reason this plugin stores no personal data.
+     *
+     * @return string language string identifier
+     */
     public static function get_reason(): string {
         return 'privacy:metadata';
     }
 }
 ```
+
+Plus `$string['privacy:metadata'] = 'The Example plugin does not store any personal data.';` in `lang/en/local_example.php`.
 
 If plugin stores user data, implement `\core_privacy\local\request\plugin\provider` and define `get_metadata`, `export_user_data`, `delete_data_for_user_in_context`, `delete_data_for_users`, `get_contexts_for_userid`, `get_users_in_context`.
 
@@ -229,7 +243,11 @@ If plugin stores user data, implement `\core_privacy\local\request\plugin\provid
 
 - 4-space indent, no tabs
 - Opening `<?php` on line 1, no closing `?>` at end of pure PHP files
-- `defined('MOODLE_INTERNAL') || die();` immediately after license block (skip in `classes/` PSR-4 files)
+- `defined('MOODLE_INTERNAL') || die();` immediately after the file docblock in every non-class file that is not an entry script: `version.php`, `lib.php`, `locallib.php`, `settings.php`, `db/*.php`, `lang/en/*.php`. Skip it in `classes/` (PSR-4) and in entry scripts that `require_once(__DIR__ . '/../../config.php')`
+- **PHPDoc on every class, method and function** (one-line summary + `@param`/`@return`), and a file docblock with `@package`, `@copyright`, `@license`. Missing docblocks are the most common `moodle-cs` error
+- **No blank line after an opening brace** — `class foo {` / `function bar() {` / `if (...) {` are followed directly by code (`PSR12.Classes.OpeningBraceSpace`)
+- `implements` lists in alphabetical order; short array syntax `[]`, never `array()` or `list()`
+- Multi-line function calls: one argument per line, closing `)` on its own line
 - snake_case for functions/vars, PascalCase for classes
 - Run `vendor/bin/phpcs --standard=moodle <path>` before commit (`local_codechecker` plugin or `moodle-cs` ruleset)
 - All user-facing strings via `get_string()`, never hard-coded English

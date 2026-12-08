@@ -1,0 +1,12 @@
+# Backup/restore API is an approval blocker for activity modules.
+file: backup/moodle2/backup_quicknote_activity_task.class.php
+file: backup/moodle2/backup_quicknote_stepslib.php
+file: backup/moodle2/restore_quicknote_activity_task.class.php
+file: backup/moodle2/restore_quicknote_stepslib.php
+match: FEATURE_BACKUP_MOODLE2
+match: userinfo
+match: (set|get)_mapping
+file: mod_form.php
+file: db/install.xml
+# Stores personal data -> real provider, not null_provider.
+match: core_privacy\\local\\request\\plugin\\provider

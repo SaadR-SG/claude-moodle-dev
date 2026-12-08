@@ -1,0 +1,81 @@
+"""Unit tests for bench/score.py.
+
+Run: python3 -m unittest tests.test_bench_score
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("bench_score", ROOT / "bench" / "score.py")
+bs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bs)  # type: ignore[union-attr]
+
+
+class TaskChecksTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def test_parse_checks_reads_kinds_and_skips_comments(self) -> None:
+        f = self.dir / "x.checks"
+        f.write_text("# comment\nfile: db/hooks.php\nmatch: scopeset\nnomatch: _extend_navigation\n\n")
+        self.assertEqual(bs.parse_checks(f), [
+            ("file", "db/hooks.php"), ("match", "scopeset"), ("nomatch", "_extend_navigation")])
+
+    def test_parse_checks_missing_file_is_empty(self) -> None:
+        self.assertEqual(bs.parse_checks(self.dir / "nope.checks"), [])
+
+    def test_run_task_checks(self) -> None:
+        root = self.dir / "plugin"
+        (root / "db").mkdir(parents=True)
+        (root / "db" / "hooks.php").write_text("<?php $callbacks = [];")
+        (root / "lib.php").write_text("<?php function local_x_extend_navigation() {}")
+        results = bs.run_task_checks(root, [
+            ("file", "db/hooks.php"),
+            ("file", "classes/route/api/*.php"),
+            ("match", r"\$callbacks"),
+            ("nomatch", r"function \w+_extend_navigation"),
+        ])
+        self.assertEqual([ok for _, ok in results], [True, False, True, False])
+
+
+class SkillsUsedTests(unittest.TestCase):
+    def test_extracts_skill_tool_calls_from_stream_json(self) -> None:
+        with TemporaryDirectory() as d:
+            f = Path(d) / ".transcript.jsonl"
+            events = [
+                {"type": "system", "subtype": "init"},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "Skill", "input": {"skill": "moodle-dev:moodle-plugin-development"}},
+                    {"type": "tool_use", "name": "Write", "input": {"file_path": "x"}},
+                ]}},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "Skill", "input": {"skill": "moodle-dev:moodle-web-services"}},
+                ]}},
+            ]
+            f.write_text("\n".join(json.dumps(e) for e in events) + "\nnot json\n")
+            self.assertEqual(bs.skills_used(f), ["moodle-plugin-development", "moodle-web-services"])
+
+    def test_missing_transcript_is_empty(self) -> None:
+        self.assertEqual(bs.skills_used(Path("/nonexistent/.transcript.jsonl")), [])
+
+
+class RunDirsTests(unittest.TestCase):
+    def test_run_dirs_handles_reps_and_flat_layout(self) -> None:
+        with TemporaryDirectory() as d:
+            v = Path(d)
+            (v / "r1").mkdir()
+            (v / "r2").mkdir()
+            self.assertEqual([p.name for p in bs.run_dirs(v)], ["r1", "r2"])
+            flat = v / "r1"
+            self.assertEqual(bs.run_dirs(flat), [flat])
+
+
+if __name__ == "__main__":
+    unittest.main()

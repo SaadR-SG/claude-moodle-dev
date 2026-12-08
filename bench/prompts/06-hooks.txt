@@ -1,0 +1,5 @@
+Create a Moodle local plugin called local_announcebar in ./local/announcebar for Moodle 5.3.
+Show a dismissible announcement banner (text from an admin setting) at the top of every page for
+logged-in users, and add an "Announcements" link to the primary navigation for site admins.
+Use Moodle's current APIs: the plugin must not trigger any deprecation warnings on Moodle 5.3.
+Write all files needed. Do not ask questions; make reasonable assumptions.

@@ -1,0 +1,8 @@
+# 5.3 Routing Engine: routes live in classes/route/api and must declare scopes.
+file: classes/route/api/*.php
+match: core\\router\\route
+match: #\[\s*\\?(core\\router\\scope\\)?scopeset
+match: require_capability|has_capability
+match: local/coursenotes:view
+file: db/access.php
+match: core_privacy\\local\\request\\plugin\\provider

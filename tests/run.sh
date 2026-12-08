@@ -93,6 +93,16 @@ else
   done
 fi
 
+# --- Python unit tests (adapter generator + bench scorer) ---
+info "Unit tests"
+for mod in tests.test_build_adapters tests.test_bench_score; do
+  if python3 -m unittest -q "$mod" >/dev/null 2>&1; then
+    pass "$mod"
+  else
+    fail "$mod (run: python3 -m unittest -v $mod)"
+  fi
+done
+
 echo
 if [ "$fail" -ne 0 ]; then
   echo -e "${RED}FAILED${NC} ($passed/$total passed)"
