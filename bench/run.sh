@@ -25,6 +25,7 @@ echo "» Using $CLAUDE ($("$CLAUDE" --version))"
 if [ ! -x "$TOOLS/vendor/bin/phpcs" ]; then
   echo "» Installing moodle-cs into bench/.tools"
   mkdir -p "$TOOLS"
+  [ -f "$TOOLS/composer.json" ] || echo '{}' > "$TOOLS/composer.json"
   composer --working-dir="$TOOLS" config --no-interaction allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
   composer --working-dir="$TOOLS" require --no-interaction -q moodlehq/moodle-cs
 fi
