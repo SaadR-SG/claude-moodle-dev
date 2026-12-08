@@ -242,7 +242,14 @@ bench/run.sh            # needs Claude Code (CLI or VS Code extension), php, com
 
 Results land in `$TMPDIR/moodle-dev-bench/<date>/RESULTS.md` (outside the repo, so the baseline cannot read the skills). Works with the Claude Code CLI or the VS Code extension's bundled binary; override with `CLAUDE_BIN`. Add your own prompts to `bench/prompts/` — PRs with new tasks welcome.
 
-<!-- Paste the Totals table from RESULTS.md here. -->
+**First run (2026-12-08, Claude Code 2.1.259, default model, 3 prompts × 1 run each):**
+
+| Variant | phpcs errors | phpcs warnings | Moodle checks |
+| --- | ---: | ---: | ---: |
+| baseline | 25 | 12 | 26/27 |
+| with moodle-dev | 17 | 6 | 25/27 |
+
+What it shows: today's models already get Moodle basics right (sesskey, `require_login`, placeholders) — both variants pass nearly every check. moodle-dev's gain is in code-checker cleanliness (−32% errors, −50% warnings; e.g. 16 missing docblocks → 0 on the block task). It also exposed gaps we're fixing: one run skipped the privacy provider. One run per prompt is within run-to-run noise — treat this as a baseline, not a verdict. Harder, version-specific prompts are next.
 
 ## Comparison
 
