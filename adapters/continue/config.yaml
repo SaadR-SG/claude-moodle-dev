@@ -1,5 +1,5 @@
 name: moodle-dev
-version: 0.6.0
+version: 0.7.0
 schema: v1
 rules:
   - uses: ./rules/moodle-accessibility.md
