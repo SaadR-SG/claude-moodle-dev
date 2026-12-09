@@ -1,0 +1,7 @@
+Create a Moodle local plugin called local_coursenotes in ./local/coursenotes for Moodle 5.3.
+Store short notes per course in a table (courseid, userid, note, timecreated).
+Expose a read-only REST endpoint using Moodle's Routing Engine (REST API v2, not legacy
+db/services.php) that returns the notes for a given course id. It must be usable by OAuth 2 and
+personal access token clients and only by users with a new capability local/coursenotes:view in
+the course context.
+Write all files needed. Do not ask questions; make reasonable assumptions.

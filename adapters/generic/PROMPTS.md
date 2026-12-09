@@ -2164,7 +2164,8 @@ echo $hook->get_html();
 
 | Legacy callback | Replacement hook |
 |---|---|
-| `<plugin>_extend_navigation` | `\core\hook\navigation\primary_extend` (4.5+) — check core for current name |
+| `<plugin>_extend_navigation` (global nav) | still a lib.php callback; for the **primary** (top) nav use `\core\hook\navigation\primary_extend` |
+| `<plugin>_extend_navigation_primary` | **not a callback**: Moodle never calls it (5.3 `primary.php` only dispatches `\core\hook\navigation\primary_extend`). Always use the hook. |
 | `<plugin>_before_http_headers` | `\core\hook\output\before_http_headers` |
 | `<plugin>_before_standard_top_of_body_html` | `\core\hook\output\before_standard_top_of_body_html_generation` |
 | `<plugin>_before_footer` | `\core\hook\output\before_footer_html_generation` |
@@ -3289,6 +3290,8 @@ Common Moodle callbacks (function name = `<component>_<hookname>`):
 
 Moodle 4.4+: prefer the new hooks API (`\core\hook\manager`) over magic callbacks where available.
 
+Primary (top) navigation has no lib.php callback: register `\core\hook\navigation\primary_extend` in `db/hooks.php`. A `<component>_extend_navigation_primary()` function is dead code.
+
 ## Output — Renderers + Templates
 
 - HTML via `$OUTPUT->render_from_template('local_example/foo', $data)` (Mustache: `templates/foo.mustache`)
@@ -3297,18 +3300,32 @@ Moodle 4.4+: prefer the new hooks API (`\core\hook\manager`) over magic callback
 
 ## Privacy (GDPR) — Required
 
-Every plugin must declare privacy. Minimum (no user data stored):
+**Every** plugin ships `classes/privacy/provider.php` — including local plugins that only expose web services, blocks with no tables, and themes. A missing provider is a Marketplace approval blocker. Always generate it, even when nobody asks. Minimum (no personal data stored):
 
 ```php
-// classes/privacy/provider.php
+// classes/privacy/provider.php  (PSR-4: no MOODLE_INTERNAL check)
 namespace local_example\privacy;
-defined('MOODLE_INTERNAL') || die();
+
+/**
+ * Privacy provider for local_example.
+ *
+ * @package    local_example
+ * @copyright  2026 Your Name <you@example.com>
+ * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
 class provider implements \core_privacy\local\metadata\null_provider {
+    /**
+     * Reason this plugin stores no personal data.
+     *
+     * @return string language string identifier
+     */
     public static function get_reason(): string {
         return 'privacy:metadata';
     }
 }
 ```
+
+Plus `$string['privacy:metadata'] = 'The Example plugin does not store any personal data.';` in `lang/en/local_example.php`.
 
 If plugin stores user data, implement `\core_privacy\local\request\plugin\provider` and define `get_metadata`, `export_user_data`, `delete_data_for_user_in_context`, `delete_data_for_users`, `get_contexts_for_userid`, `get_users_in_context`.
 
@@ -3331,7 +3348,11 @@ If plugin stores user data, implement `\core_privacy\local\request\plugin\provid
 
 - 4-space indent, no tabs
 - Opening `<?php` on line 1, no closing `?>` at end of pure PHP files
-- `defined('MOODLE_INTERNAL') || die();` immediately after license block (skip in `classes/` PSR-4 files)
+- `defined('MOODLE_INTERNAL') || die();` immediately after the file docblock in every non-class file that is not an entry script: `version.php`, `lib.php`, `locallib.php`, `settings.php`, `db/*.php`, `lang/en/*.php`. Skip it in `classes/` (PSR-4) and in entry scripts that `require_once(__DIR__ . '/../../config.php')`
+- **PHPDoc on every class, method and function** (one-line summary + `@param`/`@return`), and a file docblock with `@package`, `@copyright`, `@license`. Missing docblocks are the most common `moodle-cs` error
+- **No blank line after an opening brace** — `class foo {` / `function bar() {` / `if (...) {` are followed directly by code (`PSR12.Classes.OpeningBraceSpace`)
+- `implements` lists in alphabetical order; short array syntax `[]`, never `array()` or `list()`
+- Multi-line function calls: one argument per line, closing `)` on its own line
 - snake_case for functions/vars, PascalCase for classes
 - Run `vendor/bin/phpcs --standard=moodle <path>` before commit (`local_codechecker` plugin or `moodle-cs` ruleset)
 - All user-facing strings via `get_string()`, never hard-coded English
@@ -5615,8 +5636,12 @@ Moodle exposes plugin functions as web services via `db/services.php` + `classes
   db/services.php                                # function + service definitions
   classes/external/get_items.php                 # one file per external function
   classes/external/get_items_returns.php         # (optional) split returns
-  lang/en/<component>.php                        # service descriptions
+  lang/en/<component>.php                        # service descriptions + privacy:metadata
+  classes/privacy/provider.php                   # REQUIRED even for WS-only plugins (null_provider if no personal data)
+  version.php, db/access.php                     # bump version on any services.php change
 ```
+
+A web-service plugin is still a plugin: it needs `version.php`, `classes/privacy/provider.php` and `lang/en`. See `moodle-plugin-development`.
 
 ## db/services.php
 

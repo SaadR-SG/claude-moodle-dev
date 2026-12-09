@@ -188,6 +188,19 @@ Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-
 | `/moodle-capability-audit` | Cross-check `db/access.php` against runtime `has_capability` use |
 | `/moodle-marketplace-check` | Pre-submission check for the [Moodle Marketplace](https://marketplace.moodle.com): official approval blockers, metadata, coding — PASS/WARN/FAIL with fixes |
 
+### Auto-fix hook
+
+After Claude writes or edits a `.php` file inside a Moodle plugin, a `PostToolUse` hook runs `phpcbf --standard=moodle` on it, then hands anything phpcbf can't fix (missing docblocks, `@copyright`/`@license` tags, …) back to Claude to fix. Formatting rules in skills alone don't stick, so the plugin enforces them: in the [benchmark](#benchmark), runs with the hook averaged 0.0 moodle-cs errors vs 6.4 without it.
+
+Needs [moodle-cs](https://github.com/moodlehq/moodle-cs). The hook finds it in a Moodle checkout's `vendor/bin`, on `PATH`, or in your global composer dir; without it the hook does nothing.
+
+```
+composer global config allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
+composer global require moodlehq/moodle-cs
+```
+
+Turn it off with `MOODLE_DEV_AUTOFIX=0`, or keep the formatting fixes but skip the feedback with `MOODLE_DEV_AUTOFIX_REPORT=0`. Point at a specific install with `MOODLE_DEV_PHPCBF=/path/to/phpcbf`.
+
 ### Subagents
 
 | Agent | Use case |
@@ -237,12 +250,45 @@ See [EXAMPLES.md](EXAMPLES.md) for 30+ prompts covering scaffolding, upgrades, t
 Same prompt, two runs: Claude Code alone vs. Claude Code + moodle-dev. Output is scored with `phpcs --standard=moodle` ([moodle-cs](https://github.com/moodlehq/moodle-cs)) and 9 Moodle checks: GPL header, `MOODLE_INTERNAL`, `version.php`, privacy provider, lang strings, no superglobals, `require_login`, sesskey, SQL placeholders.
 
 ```
-bench/run.sh            # needs claude CLI, php, composer; 2 runs per prompt in bench/prompts/
+bench/run.sh            # needs Claude Code (CLI or VS Code extension), php, composer; 2 runs per prompt in bench/prompts/
 ```
 
-Results land in `bench/results/<date>/RESULTS.md`. Add your own prompts to `bench/prompts/` — PRs with new tasks welcome.
+Results land in `$TMPDIR/moodle-dev-bench/<date>/RESULTS.md` (outside the repo, so the baseline cannot read the skills). Works with the Claude Code CLI or the VS Code extension's bundled binary; override with `CLAUDE_BIN`. Add your own prompts to `bench/prompts/` — PRs with new tasks welcome.
 
-<!-- Paste the Totals table from bench/results/<date>/RESULTS.md here. -->
+**Round 2 (2026-12-08, Claude Code 2.1.259, default model, 6 prompts × 3 runs × 2 variants = 36 runs):**
+
+| | baseline | with moodle-dev |
+| --- | ---: | ---: |
+| **5.3 REST API task:** route in `classes/route/api` + `#[scopeset]` | 0/3 runs | **3/3 runs** |
+| Task-specific checks (backup/restore, route scopes, Hooks API) | 58/66 | **66/66** |
+| Runs that shipped PHPUnit tests | 0/18 | **12/18** |
+| Runs missing the privacy provider (Marketplace blocker) | 4/18 | **1/18** |
+| Generic Moodle checks (GPL header, `require_login`, sesskey, SQL placeholders…) | 158/162 | 160/162 |
+| phpcs errors per run (avg) | 8.4 | 15.0 (9.7 excluding test files) |
+| Runs that invoked a moodle-dev skill | — | 16/18 |
+
+What it shows:
+- **Where it matters most is new APIs.** Without moodle-dev, the model never put the 5.3 REST route where the Routing Engine expects it and never declared scopes. With it, every run did. It also writes tests and remembers the privacy provider.
+- **On security basics, today's model is already good** without help. Both variants pass nearly every generic check.
+- **Skills alone did not improve code style:** phpcs errors vary a lot between runs (9–44 on the same prompt), and the extra test files add more. The most common error in both variants is a blank line after `{`. That is why the plugin now ships the [auto-fix hook](#auto-fix-hook) (round 3 below).
+
+Raw per-task results: [`bench/RESULTS-2026-12-08.md`](bench/RESULTS-2026-12-08.md).
+
+**Round 3 (2026-12-09, auto-fix hook, prompts 01/02/03/05/06 × 3 runs = 15 runs per variant):**
+
+| | baseline | moodle-dev, no hook | moodle-dev + hook |
+| --- | ---: | ---: | ---: |
+| phpcs errors per run (avg) | 5.3 | 6.4 | **0.0** |
+| phpcs warnings per run (avg) | 2.1 | 1.3 | 1.4 |
+| Generic Moodle checks | 131/135 | 133/135 | 134/135 |
+| Task-specific checks | 28/36 | 36/36 | 35/36 |
+| Runs that shipped PHPUnit tests | 0/15 | 10/15 | 10/15 |
+
+- **With the hook, every run on every task finished with zero moodle-cs errors**, tests included. phpcbf fixes the formatting; Claude fixes the rest (docblocks, `@package` tags) from the hook's feedback.
+- Warnings are untouched: the hook only reports errors (severity 5).
+- Caveats: baseline and no-hook columns are the round-2 runs of the same prompts, not a fresh run. The one task-check miss is a run that added the primary-nav item through the legacy `lib.php` callback, which 5.3 no longer calls; the Hooks API skill now says so explicitly.
+
+Raw per-task results: [`bench/RESULTS-2026-12-09-hook.md`](bench/RESULTS-2026-12-09-hook.md).
 
 ## Comparison
 
@@ -287,6 +333,7 @@ scripts/build-adapters.py   # regenerates adapters/ from canonical files
 install.sh                  # one-liner adapter installer for non-Claude assistants
 tests/run.sh                # structural test harness (run before commit)
 docs/ADAPTER_AUTHORING.md   # how to add a new assistant
+hooks/                      # Claude Code plugin hooks: hooks.json + moodle-autofix.sh (phpcbf after PHP writes)
 .githooks/pre-commit        # phpcs + PHPUnit + version.php monotonicity (install: git config core.hooksPath .githooks)
 .github/workflows/lint.yml     # CI: JSON, frontmatter, adapter sync, links, spellcheck, actionlint
 .github/workflows/release.yml  # tag-driven release: bundle + changelog extraction + GH release
@@ -323,6 +370,7 @@ PHP support: 8.1+ for Moodle 4.x, 8.2+ for 5.0/5.1, 8.3+ for 5.2/5.3. PHP 8.4 te
 
 ## Roadmap
 
+- [x] Auto-fix hook: run `phpcbf --standard=moodle` on PHP files Claude writes (benchmark showed style rules alone don't stick)
 - [ ] `moodle-question-bank` skill (qtype/qbank deeper coverage)
 - [ ] `moodle-h5p` skill
 - [ ] `moodle-lti-tool` skill (LTI 1.3 tool/provider)

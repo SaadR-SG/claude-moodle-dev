@@ -93,6 +93,23 @@ else
   done
 fi
 
+# --- Plugin hooks ---
+info "Plugin hooks"
+python3 -c "import json; json.load(open('hooks/hooks.json'))" 2>/dev/null \
+  && pass "hooks/hooks.json: valid JSON" || fail "hooks/hooks.json: invalid JSON"
+[ -x hooks/moodle-autofix.sh ] && pass "hooks/moodle-autofix.sh: executable" || fail "hooks/moodle-autofix.sh: not executable"
+bash -n hooks/moodle-autofix.sh && pass "hooks/moodle-autofix.sh: bash syntax" || fail "hooks/moodle-autofix.sh: bash syntax"
+
+# --- Python unit tests (adapter generator, bench scorer, auto-fix hook) ---
+info "Unit tests"
+for mod in tests.test_build_adapters tests.test_bench_score tests.test_autofix_hook; do
+  if python3 -m unittest -q "$mod" >/dev/null 2>&1; then
+    pass "$mod"
+  else
+    fail "$mod (run: python3 -m unittest -v $mod)"
+  fi
+done
+
 echo
 if [ "$fail" -ne 0 ]; then
   echo -e "${RED}FAILED${NC} ($passed/$total passed)"

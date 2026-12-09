@@ -25,8 +25,12 @@ Moodle exposes plugin functions as web services via `db/services.php` + `classes
   db/services.php                                # function + service definitions
   classes/external/get_items.php                 # one file per external function
   classes/external/get_items_returns.php         # (optional) split returns
-  lang/en/<component>.php                        # service descriptions
+  lang/en/<component>.php                        # service descriptions + privacy:metadata
+  classes/privacy/provider.php                   # REQUIRED even for WS-only plugins (null_provider if no personal data)
+  version.php, db/access.php                     # bump version on any services.php change
 ```
+
+A web-service plugin is still a plugin: it needs `version.php`, `classes/privacy/provider.php` and `lang/en`. See `moodle-plugin-development`.
 
 ## db/services.php
 

@@ -112,7 +112,8 @@ echo $hook->get_html();
 
 | Legacy callback | Replacement hook |
 |---|---|
-| `<plugin>_extend_navigation` | `\core\hook\navigation\primary_extend` (4.5+) — check core for current name |
+| `<plugin>_extend_navigation` (global nav) | still a lib.php callback; for the **primary** (top) nav use `\core\hook\navigation\primary_extend` |
+| `<plugin>_extend_navigation_primary` | **not a callback**: Moodle never calls it (5.3 `primary.php` only dispatches `\core\hook\navigation\primary_extend`). Always use the hook. |
 | `<plugin>_before_http_headers` | `\core\hook\output\before_http_headers` |
 | `<plugin>_before_standard_top_of_body_html` | `\core\hook\output\before_standard_top_of_body_html_generation` |
 | `<plugin>_before_footer` | `\core\hook\output\before_footer_html_generation` |

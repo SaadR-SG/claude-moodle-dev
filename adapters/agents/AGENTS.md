@@ -12,6 +12,8 @@ file under `.moodle-dev/` and follow it. Prefer it over general PHP habits.
 - Never hard-code user-facing English: use `get_string()` + `lang/en/<component>.php`
 - Every entry script: `require_login()` + `require_capability()`; `require_sesskey()` before state changes
 - Input via `required_param()`/`optional_param()` with a specific `PARAM_*`; SQL via `$DB` with placeholders only
+- Every plugin ships `classes/privacy/provider.php` (`null_provider` if no personal data) — even web-service-only plugins
+- PHPDoc on every class, method and function; no blank line after an opening `{`
 - Default target: Moodle 5.3 LTS (`$plugin->requires = 2026100500`); 4.5 LTS (`2024100700`) for wider reach
 
 ## Skills — read the file when the task matches
