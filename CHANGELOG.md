@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
 ### Added
 
 - 7 skills: `moodle-ai-subsystem`, `moodle-backup-restore`, `moodle-routing-rest-api`, `moodle-report-builder`, `moodle-forms`, `moodle-events-logging`, `moodle-react-design-system`, each verified against the Moodle v5.3.0 source.
@@ -29,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- README told users to `pipx install moodle-mcp`, but that PyPI name belongs to an unrelated project. It now installs from GitHub until `moodle-devtools-mcp` is published.
+- README told users to `pipx install moodle-mcp`, but that PyPI name belongs to an unrelated project. It now installs `moodle-devtools-mcp` from PyPI (the plugin's MCP entry uses `uvx --from moodle-devtools-mcp moodle-mcp`).
 
 ## [0.6.0] - 2026-12-08
 

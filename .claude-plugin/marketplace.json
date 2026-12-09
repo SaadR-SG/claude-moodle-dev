@@ -11,12 +11,12 @@
       "name": "moodle-dev",
       "description": "20 skills + 9 commands + 2 agents for Moodle plugin scaffolding, XMLDB, web services, Routing/REST API, Hooks API, AI subsystem, backup/restore, report builder, forms, events, React, AMD/JS, PHPUnit, Behat, security, privacy, performance, accessibility, themes, mobile app, capability auditing, mustache linting, Moodle Marketplace pre-checks, and cross-version upgrades (4.5–5.3 LTS). Pairs with the moodle-mcp companion server for live moodledev.io documentation lookups.",
       "source": "./",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "category": "development",
       "mcpServers": {
         "moodle-mcp": {
           "command": "uvx",
-          "args": ["--from", "git+https://github.com/SaadRahman01/moodle-mcp", "moodle-mcp"]
+          "args": ["--from", "moodle-devtools-mcp", "moodle-mcp"]
         }
       },
       "tags": [

@@ -17,7 +17,7 @@
 
 Scaffolds plugins, writes XMLDB upgrades, audits privacy/security, generates PHPUnit + Behat tests, builds AMD modules, reviews PRs — all following official Moodle coding standards (PSR-4, frankenstyle, MOODLE_INTERNAL, GPL headers, `get_string`, `$DB`).
 
-> 🔌 **Companion MCP server:** [`moodle-mcp`](https://github.com/SaadRahman01/moodle-mcp) — live `moodledev.io` documentation search inside Claude Desktop / Code, Cursor, Continue, Cline. `pipx install git+https://github.com/SaadRahman01/moodle-mcp`.
+> 🔌 **Companion MCP server:** [`moodle-mcp`](https://github.com/SaadRahman01/moodle-mcp) — live `moodledev.io` documentation search inside Claude Desktop / Code, Cursor, Continue, Cline. `pipx install moodle-devtools-mcp`.
 
 <!-- Demo GIF: record with `vhs docs/demo/demo.tape`, then uncomment:
 ![moodle-dev demo](docs/demo/demo.gif)
@@ -132,16 +132,16 @@ Auto-wired when installing this plugin via marketplace. Requires [`uv`](https://
 brew install uv      # or: pip install uv
 ```
 
-The plugin's `mcpServers` entry runs `uvx --from git+https://github.com/SaadRahman01/moodle-mcp moodle-mcp` on demand — no manual `pipx install` needed.
+The plugin's `mcpServers` entry runs `uvx --from moodle-devtools-mcp moodle-mcp` on demand — no manual `pipx install` needed.
 
 Manual install (any client):
 
 ```
-pipx install git+https://github.com/SaadRahman01/moodle-mcp
+pipx install moodle-devtools-mcp
 claude mcp add moodle moodle-mcp
 ```
 
-> The PyPI name `moodle-mcp` belongs to an unrelated project — don't `pip install moodle-mcp`.
+> The package is `moodle-devtools-mcp` on PyPI; the command it installs is `moodle-mcp`. Don't `pip install moodle-mcp`: that name belongs to an unrelated project.
 
 Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-mcp#wire-it-up-to-your-assistant).
 

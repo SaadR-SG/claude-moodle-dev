@@ -1,7 +1,7 @@
 {
   "name": "moodle-dev",
-  "version": "0.6.0",
-  "description": "The most complete Moodle development toolkit: 20 skills, 9 slash commands, 2 subagents — covering scaffolding, XMLDB, capabilities, web services, Routing/REST API v2, Hooks API, AI subsystem, backup/restore, report builder, forms, events, AMD JS, React, PHPUnit, Behat, security, privacy/GDPR, performance, accessibility, themes, mobile, Moodle Marketplace pre-checks, and cross-version upgrades (4.5 LTS – 5.3 LTS). Ships with adapters for Cursor, Copilot, Aider, Continue, AGENTS.md (Codex, Gemini CLI, Windsurf), plus a companion MCP server (moodle-mcp) for live moodledev.io documentation lookups.",
+  "version": "0.7.0",
+  "description": "The most complete Moodle development toolkit: 20 skills, 9 slash commands, 2 subagents, a moodle-cs auto-fix hook — covering scaffolding, XMLDB, capabilities, web services, Routing/REST API v2, Hooks API, AI subsystem, backup/restore, report builder, forms, events, AMD JS, React, PHPUnit, Behat, security, privacy/GDPR, performance, accessibility, themes, mobile, Moodle Marketplace pre-checks, and cross-version upgrades (4.5 LTS – 5.3 LTS). Ships with adapters for Cursor, Copilot, Aider, Continue, AGENTS.md (Codex, Gemini CLI, Windsurf), plus a companion MCP server (moodle-mcp) for live moodledev.io documentation lookups.",
   "author": {
     "name": "Saad Rahman",
     "email": "saad.rahman010@gmail.com"
