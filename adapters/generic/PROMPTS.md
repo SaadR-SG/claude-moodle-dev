@@ -2164,7 +2164,8 @@ echo $hook->get_html();
 
 | Legacy callback | Replacement hook |
 |---|---|
-| `<plugin>_extend_navigation` | `\core\hook\navigation\primary_extend` (4.5+) — check core for current name |
+| `<plugin>_extend_navigation` (global nav) | still a lib.php callback; for the **primary** (top) nav use `\core\hook\navigation\primary_extend` |
+| `<plugin>_extend_navigation_primary` | **not a callback**: Moodle never calls it (5.3 `primary.php` only dispatches `\core\hook\navigation\primary_extend`). Always use the hook. |
 | `<plugin>_before_http_headers` | `\core\hook\output\before_http_headers` |
 | `<plugin>_before_standard_top_of_body_html` | `\core\hook\output\before_standard_top_of_body_html_generation` |
 | `<plugin>_before_footer` | `\core\hook\output\before_footer_html_generation` |
@@ -3288,6 +3289,8 @@ Common Moodle callbacks (function name = `<component>_<hookname>`):
 - `local_example_pluginfile($course, $cm, $context, $filearea, $args, $forcedl, $options)` — serve file area
 
 Moodle 4.4+: prefer the new hooks API (`\core\hook\manager`) over magic callbacks where available.
+
+Primary (top) navigation has no lib.php callback: register `\core\hook\navigation\primary_extend` in `db/hooks.php`. A `<component>_extend_navigation_primary()` function is dead code.
 
 ## Output — Renderers + Templates
 

@@ -190,7 +190,7 @@ Other clients: see [`moodle-mcp` README](https://github.com/SaadRahman01/moodle-
 
 ### Auto-fix hook
 
-After Claude writes or edits a `.php` file inside a Moodle plugin, a `PostToolUse` hook runs `phpcbf --standard=moodle` on it, then hands anything phpcbf can't fix (missing docblocks, `@copyright`/`@license` tags, …) back to Claude to fix. Formatting rules alone don't stick — see [Benchmark](#benchmark) — so the plugin enforces them.
+After Claude writes or edits a `.php` file inside a Moodle plugin, a `PostToolUse` hook runs `phpcbf --standard=moodle` on it, then hands anything phpcbf can't fix (missing docblocks, `@copyright`/`@license` tags, …) back to Claude to fix. Formatting rules in skills alone don't stick, so the plugin enforces them: in the [benchmark](#benchmark), runs with the hook averaged 0.0 moodle-cs errors vs 6.4 without it.
 
 Needs [moodle-cs](https://github.com/moodlehq/moodle-cs). The hook finds it in a Moodle checkout's `vendor/bin`, on `PATH`, or in your global composer dir; without it the hook does nothing.
 
@@ -270,9 +270,25 @@ Results land in `$TMPDIR/moodle-dev-bench/<date>/RESULTS.md` (outside the repo, 
 What it shows:
 - **Where it matters most is new APIs.** Without moodle-dev, the model never put the 5.3 REST route where the Routing Engine expects it and never declared scopes. With it, every run did. It also writes tests and remembers the privacy provider.
 - **On security basics, today's model is already good** without help. Both variants pass nearly every generic check.
-- **Code style is not improved:** phpcs errors vary a lot between runs (9–44 on the same prompt), and the extra test files add more. The most common error in both variants is a blank line after `{`. The plugin now ships an [auto-fix hook](#auto-fix-hook) that runs `phpcbf` after every PHP write; these numbers were measured before it existed.
+- **Skills alone did not improve code style:** phpcs errors vary a lot between runs (9–44 on the same prompt), and the extra test files add more. The most common error in both variants is a blank line after `{`. That is why the plugin now ships the [auto-fix hook](#auto-fix-hook) (round 3 below).
 
 Raw per-task results: [`bench/RESULTS-2026-12-08.md`](bench/RESULTS-2026-12-08.md).
+
+**Round 3 (2026-12-09, auto-fix hook, prompts 01/02/03/05/06 × 3 runs = 15 runs per variant):**
+
+| | baseline | moodle-dev, no hook | moodle-dev + hook |
+| --- | ---: | ---: | ---: |
+| phpcs errors per run (avg) | 5.3 | 6.4 | **0.0** |
+| phpcs warnings per run (avg) | 2.1 | 1.3 | 1.4 |
+| Generic Moodle checks | 131/135 | 133/135 | 134/135 |
+| Task-specific checks | 28/36 | 36/36 | 35/36 |
+| Runs that shipped PHPUnit tests | 0/15 | 10/15 | 10/15 |
+
+- **With the hook, every run on every task finished with zero moodle-cs errors**, tests included. phpcbf fixes the formatting; Claude fixes the rest (docblocks, `@package` tags) from the hook's feedback.
+- Warnings are untouched: the hook only reports errors (severity 5).
+- Caveats: baseline and no-hook columns are the round-2 runs of the same prompts, not a fresh run. The one task-check miss is a run that added the primary-nav item through the legacy `lib.php` callback, which 5.3 no longer calls; the Hooks API skill now says so explicitly.
+
+Raw per-task results: [`bench/RESULTS-2026-12-09-hook.md`](bench/RESULTS-2026-12-09-hook.md).
 
 ## Comparison
 

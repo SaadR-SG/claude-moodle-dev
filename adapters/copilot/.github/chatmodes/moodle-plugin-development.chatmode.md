@@ -186,6 +186,8 @@ Common Moodle callbacks (function name = `<component>_<hookname>`):
 
 Moodle 4.4+: prefer the new hooks API (`\core\hook\manager`) over magic callbacks where available.
 
+Primary (top) navigation has no lib.php callback: register `\core\hook\navigation\primary_extend` in `db/hooks.php`. A `<component>_extend_navigation_primary()` function is dead code.
+
 ## Output — Renderers + Templates
 
 - HTML via `$OUTPUT->render_from_template('local_example/foo', $data)` (Mustache: `templates/foo.mustache`)
