@@ -4,7 +4,7 @@
 > **Native plugin for [Claude Code](https://docs.anthropic.com/claude/docs/claude-code); ships with adapters for [Cursor](adapters/cursor/), [GitHub Copilot](adapters/copilot/), [Aider](adapters/aider/), [Continue](adapters/continue/), [`AGENTS.md`](adapters/agents/) (Codex, Gemini CLI, Windsurf, Cline, Zed, …), and a [paste-anywhere bundle](adapters/generic/PROMPTS.md).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.7.0-blue.svg)](CHANGELOG.md)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/claude/docs/claude-code)
 [![Cursor](https://img.shields.io/badge/Cursor-Rules-black.svg)](adapters/cursor/)
 [![Copilot](https://img.shields.io/badge/Copilot-Chatmodes-24292e.svg)](adapters/copilot/)
@@ -19,9 +19,9 @@ Scaffolds plugins, writes XMLDB upgrades, audits privacy/security, generates PHP
 
 > 🔌 **Companion MCP server:** [`moodle-mcp`](https://github.com/SaadRahman01/moodle-mcp) — live `moodledev.io` documentation search inside Claude Desktop / Code, Cursor, Continue, Cline. `pipx install moodle-devtools-mcp`.
 
-<!-- Demo GIF: record with `vhs docs/demo/demo.tape`, then uncomment:
-![moodle-dev demo](docs/demo/demo.gif)
--->
+![moodle-dev demo: /moodle-new-plugin scaffolds local_feedbackbox for Moodle 5.3, then /moodle-marketplace-check reviews it](docs/demo/demo.gif)
+
+<sub>Real session, idle waits cut. Claude Code + moodle-dev scaffolds a plugin for a 5.3 site, then runs the Marketplace pre-submission check on it.</sub>
 
 ---
 
