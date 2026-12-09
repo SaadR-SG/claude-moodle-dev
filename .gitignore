@@ -7,3 +7,4 @@ node_modules/
 *.log
 bench/.tools/
 bench/results/
+docs/demo/demo.mp4
